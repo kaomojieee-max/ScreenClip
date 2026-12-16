@@ -103,7 +103,12 @@ public class ClipService extends AccessibilityService
     private int rangeScreenH = 1;
     private boolean rangeScrolled;
     private boolean rangeShotBusy;
+    private boolean wantEndShot;
+    private boolean wantScrollFrame;
+    private int shotTries;
     private long lastRangeShot;
+    private RangeMarksView marks;
+    private boolean markAttached;
 
     private final Runnable flushTaps = () -> {
         int n = tapCount;
@@ -137,8 +142,9 @@ public class ClipService extends AccessibilityService
             }
         } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && rangePhase == RANGE_END) {
             rangeScrolled = true;
-            long now = SystemClock.uptimeMillis();
-            if (!rangeShotBusy && now - lastRangeShot > 700) captureRangeFrame(null);
+            if (marks != null) marks.setStartAbove(true);
+            wantScrollFrame = true;
+            pumpRangeShots();
         }
     }
 
@@ -778,6 +784,9 @@ public class ClipService extends AccessibilityService
         rangeMode = true;
         stopRequested = false;
         rangeScrolled = false;
+        wantEndShot = false;
+        wantScrollFrame = false;
+        rangeShotBusy = false;
         rangeStartY = -1;
         rangeEndY = -1;
         rangeScreenH = Math.max(1, screenBounds().height());
@@ -789,19 +798,34 @@ public class ClipService extends AccessibilityService
     }
 
     private void onRangePoint(float rawY) {
-        if (rangeShotBusy || stitching) return;
+        if (stitching) return;
         int y = Math.round(rawY);
         if (rangePhase == RANGE_START) {
             rangeStartY = y;
-            captureRangeFrame(() -> {
-                if (!rangeMode) return;
-                showMarkLayer(true);
-                setRangePhase(RANGE_END);
-                toast(getString(R.string.toast_range_tap_end));
-            });
-        } else if (rangePhase == RANGE_END) {
+            if (marks != null) marks.setStart(y);
+            setRangePhase(RANGE_END);
+            toast(getString(R.string.toast_range_tap_end));
+            captureRangeFrame(false);
+            return;
+        }
+        if (rangePhase == RANGE_END) {
             rangeEndY = y;
-            captureRangeFrame(this::finishRange);
+            if (marks != null) marks.setEnd(y);
+            wantEndShot = true;
+            pumpRangeShots();
+        }
+    }
+
+    private void pumpRangeShots() {
+        if (rangeShotBusy || !rangeMode || stitching) return;
+        if (wantEndShot) {
+            wantEndShot = false;
+            captureRangeFrame(true);
+            return;
+        }
+        if (wantScrollFrame && rangePhase == RANGE_END) {
+            wantScrollFrame = false;
+            captureRangeFrame(false);
         }
     }
 
@@ -816,6 +840,9 @@ public class ClipService extends AccessibilityService
         if (wm == null) return;
         if (markLayer == null) {
             FrameLayout root = new FrameLayout(this);
+            marks = new RangeMarksView(this);
+            root.addView(marks, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             TextView label = new TextView(this);
             label.setTextColor(0xFFFFFFFF);
             label.setTextSize(15);
@@ -847,6 +874,7 @@ public class ClipService extends AccessibilityService
             }
             markLayer = root;
             markLabel = label;
+            markAttached = true;
             raiseButton();
         }
         if (touchable) markLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
@@ -869,70 +897,118 @@ public class ClipService extends AccessibilityService
 
     private void hideMarkLayer() {
         rangePhase = RANGE_OFF;
-        if (markLayer == null) return;
+        detachMarkLayer();
+        markLayer = null;
+        markLabel = null;
+        marks = null;
+        markLp = null;
+        markAttached = false;
+    }
+
+    private void detachMarkLayer() {
+        if (!markAttached || markLayer == null || wm == null) return;
         try {
             wm.removeView(markLayer);
         } catch (RuntimeException ignored) {
         }
-        markLayer = null;
-        markLabel = null;
-        markLp = null;
+        markAttached = false;
     }
 
-    /** ボタンと案内を隠してから1枚撮る。then はメインスレッド。 */
-    private void captureRangeFrame(Runnable then) {
-        if (!rangeMode || rangeShotBusy) {
-            if (then != null) then.run();
+    private void attachMarkLayer() {
+        if (markAttached || markLayer == null || markLp == null || wm == null) return;
+        if (rangePhase != RANGE_START && rangePhase != RANGE_END) return;
+        try {
+            wm.addView(markLayer, markLp);
+            markAttached = true;
+            raiseButton();
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    /**
+     * 線とボタンを窓から外してから撮る。required の失敗では終了せず、もう一度終了位置をタップできる。
+     */
+    private void captureRangeFrame(boolean required) {
+        if (!rangeMode || stitching) return;
+        if (rangeShotBusy) {
+            if (required) wantEndShot = true;
+            else wantScrollFrame = true;
             return;
         }
         rangeShotBusy = true;
+        shotTries = 0;
         lastRangeShot = SystemClock.uptimeMillis();
         setButtonShown(false);
-        if (markLayer != null) markLayer.setVisibility(View.INVISIBLE);
+        detachMarkLayer();
         final int gen = rangeGen;
-        main.postDelayed(() -> takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(),
-                new TakeScreenshotCallback() {
-                    @Override
-                    public void onSuccess(ScreenshotResult result) {
-                        HardwareBuffer hb = result.getHardwareBuffer();
-                        android.graphics.ColorSpace cs = result.getColorSpace();
-                        io.execute(() -> {
-                            File file = null;
-                            try {
-                                file = rangeFileFromHardware(hb, cs);
-                            } catch (Exception ex) {
-                                Log.e(TAG, "range frame", ex);
-                            } finally {
-                                hb.close();
-                            }
-                            File saved = file;
-                            main.post(() -> {
-                                rangeShotBusy = false;
-                                if (gen == rangeGen && rangeMode && saved != null) rangeFrames.add(saved);
-                                else if (saved != null) //noinspection ResultOfMethodCallIgnored
-                                    saved.delete();
-                                if (rangeMode) {
-                                    setButtonShown(true);
-                                    if (markLayer != null) markLayer.setVisibility(View.VISIBLE);
-                                }
-                                if (then != null && gen == rangeGen) then.run();
-                            });
-                        });
-                    }
+        main.postDelayed(() -> takeRangeShot(required, gen), HIDE_DELAY_MS);
+    }
 
-                    @Override
-                    public void onFailure(int errorCode) {
-                        rangeShotBusy = false;
-                        if (rangeMode) {
-                            setButtonShown(true);
-                            if (markLayer != null) markLayer.setVisibility(View.VISIBLE);
-                        }
-                        if (errorCode != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                            Log.w(TAG, "range shot " + errorCode);
-                        }
-                        if (then != null && gen == rangeGen) then.run();
+    private void takeRangeShot(boolean required, int gen) {
+        if (gen != rangeGen || !rangeMode) {
+            rangeShotBusy = false;
+            return;
+        }
+        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+            @Override
+            public void onSuccess(ScreenshotResult result) {
+                HardwareBuffer hb = result.getHardwareBuffer();
+                android.graphics.ColorSpace cs = result.getColorSpace();
+                io.execute(() -> {
+                    File file = null;
+                    try {
+                        file = rangeFileFromHardware(hb, cs);
+                    } catch (Exception ex) {
+                        Log.e(TAG, "range frame", ex);
+                    } finally {
+                        hb.close();
                     }
-                }), HIDE_DELAY_MS);
+                    File saved = file;
+                    main.post(() -> finishShotAttempt(required, gen, saved, 0));
+                });
+            }
+
+            @Override
+            public void onFailure(int errorCode) {
+                main.post(() -> finishShotAttempt(required, gen, null, errorCode));
+            }
+        });
+    }
+
+    private void finishShotAttempt(boolean required, int gen, File saved, int errorCode) {
+        if (gen != rangeGen) {
+            rangeShotBusy = false;
+            if (saved != null) //noinspection ResultOfMethodCallIgnored
+                saved.delete();
+            return;
+        }
+        if (saved == null && required && rangeMode
+                && (errorCode == 0 || errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT)
+                && shotTries < 4) {
+            shotTries++;
+            main.postDelayed(() -> takeRangeShot(true, gen), 450);
+            return;
+        }
+        rangeShotBusy = false;
+        if (saved != null && rangeMode) rangeFrames.add(saved);
+        else if (saved != null) //noinspection ResultOfMethodCallIgnored
+            saved.delete();
+        if (required) {
+            if (saved != null) {
+                finishRange();
+                return;
+            }
+            toast(getString(R.string.toast_range_shot_fail, errorCode));
+            setButtonShown(true);
+            attachMarkLayer();
+            wantEndShot = false;
+            return;
+        }
+        if (rangeMode) {
+            setButtonShown(true);
+            attachMarkLayer();
+        }
+        pumpRangeShots();
     }
 
     private void finishRange() {
@@ -950,6 +1026,9 @@ public class ClipService extends AccessibilityService
         final int endY = rangeEndY < 0 ? startY : rangeEndY;
         final int screenH = rangeScreenH;
         final boolean scrolled = rangeScrolled;
+        if (scrolled && frames.size() < 2) {
+            main.post(() -> toast(getString(R.string.toast_range_partial)));
+        }
         final String pkg = rangePkg;
         final int gen = rangeGen;
         io.execute(() -> {
@@ -976,6 +1055,13 @@ public class ClipService extends AccessibilityService
                 main.post(() -> showOutcome(false));
                 return;
             }
+            if (file == null) {
+                main.post(() -> {
+                    toast(getString(R.string.toast_range_empty));
+                    showOutcome(false);
+                });
+                return;
+            }
             File out = file;
             main.post(() -> afterSaved(out, pkg));
         });
@@ -995,7 +1081,8 @@ public class ClipService extends AccessibilityService
             int sy = scaleY(startY, screenH, frameH);
             int ey = scaleY(endY, screenH, frameH);
             if (!scrolled || bitmaps.size() == 1) {
-                int[] rows = RangeSpan.rows(frameH, frameH, sy, ey, false);
+                int top = scrolled ? 0 : sy;
+                int[] rows = RangeSpan.rows(frameH, frameH, top, ey, false);
                 return crop(last, rows[0], rows[1]);
             }
             int w = bitmaps.get(0).getWidth();
@@ -1065,6 +1152,8 @@ public class ClipService extends AccessibilityService
         boolean was = rangeMode;
         rangeMode = false;
         rangePhase = RANGE_OFF;
+        wantEndShot = false;
+        wantScrollFrame = false;
         rangeGen++;
         if (send && was) {
             finishRange();
@@ -1082,10 +1171,10 @@ public class ClipService extends AccessibilityService
     }
 
     private final class MarkTouch implements View.OnTouchListener {
-        private final int slop = ViewConfiguration.get(ClipService.this).getScaledTouchSlop();
+        private final float slop = RangeSpan.tapSlopPx(
+                ViewConfiguration.get(ClipService.this).getScaledTouchSlop(), dp(20));
         private float downX, downY;
         private long downTime;
-        private boolean moved;
 
         @Override
         public boolean onTouch(View v, MotionEvent e) {
@@ -1094,16 +1183,14 @@ public class ClipService extends AccessibilityService
                     downX = e.getRawX();
                     downY = e.getRawY();
                     downTime = e.getEventTime();
-                    moved = false;
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > slop) moved = true;
                     return true;
                 case MotionEvent.ACTION_UP:
-                    if (!moved && (rangePhase == RANGE_START || rangePhase == RANGE_END)) {
+                    float dx = e.getRawX() - downX;
+                    float dy = e.getRawY() - downY;
+                    if (RangeSpan.isTap(dx, dy, slop)
+                            && (rangePhase == RANGE_START || rangePhase == RANGE_END)) {
                         onRangePoint(e.getRawY());
-                    } else if (moved) {
-                        if (rangePhase == RANGE_END) rangeScrolled = true;
+                    } else if (!RangeSpan.isTap(dx, dy, slop)) {
                         replayScroll(downX, downY, e.getRawX(), e.getRawY(),
                                 e.getEventTime() - downTime);
                     }
@@ -1114,14 +1201,10 @@ public class ClipService extends AccessibilityService
         }
     }
 
-    /** 指を動かした操作は終了タップにしない。ページ側へ同じ動きを渡してスクロールさせる。 */
+    /** 指を動かした操作は位置の確定にしない。窓を外してから同じ動きをページへ渡す。 */
     private void replayScroll(float x0, float y0, float x1, float y1, long durationMs) {
-        if (markLayer == null || markLp == null || wm == null) return;
-        markLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        try {
-            wm.updateViewLayout(markLayer, markLp);
-        } catch (RuntimeException ignored) {
-        }
+        if (rangeShotBusy) return;
+        detachMarkLayer();
         Path path = new Path();
         path.moveTo(x0, y0);
         path.lineTo(x1, y1);
@@ -1129,7 +1212,7 @@ public class ClipService extends AccessibilityService
         GestureDescription gesture = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, dur))
                 .build();
-        dispatchGesture(gesture, new GestureResultCallback() {
+        boolean started = dispatchGesture(gesture, new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription gestureDescription) {
                 restoreMarkTouch();
@@ -1137,20 +1220,41 @@ public class ClipService extends AccessibilityService
 
             @Override
             public void onCancelled(GestureDescription gestureDescription) {
+                scrollByNode(y1 < y0);
                 restoreMarkTouch();
             }
         }, null);
+        if (!started) {
+            scrollByNode(y1 < y0);
+            restoreMarkTouch();
+        }
+    }
+
+    private void scrollByNode(boolean forward) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo node = findScrollable(root, 0);
+        if (node == null) return;
+        node.performAction(forward
+                ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+    }
+
+    private static AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo n, int depth) {
+        if (n == null || depth > 12) return null;
+        if (n.isScrollable()) return n;
+        int count = Math.min(n.getChildCount(), 24);
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo found = findScrollable(n.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private void restoreMarkTouch() {
         main.post(() -> {
-            if (markLayer == null || markLp == null || wm == null) return;
-            if (rangePhase != RANGE_START && rangePhase != RANGE_END) return;
-            markLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            try {
-                wm.updateViewLayout(markLayer, markLp);
-            } catch (RuntimeException ignored) {
-            }
+            if (!rangeMode || stitching) return;
+            setButtonShown(true);
+            attachMarkLayer();
         });
     }
 

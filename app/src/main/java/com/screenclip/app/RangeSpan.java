@@ -21,6 +21,15 @@ final class RangeSpan {
         return new int[]{top, bottom};
     }
 
+    /** この移動量ならタップ。それより大きければスクロール。 */
+    static boolean isTap(float dx, float dy, float slopPx) {
+        return dx * dx + dy * dy <= slopPx * slopPx;
+    }
+
+    static float tapSlopPx(float systemSlopPx, float minPx) {
+        return Math.max(systemSlopPx, minPx);
+    }
+
     private static int clamp(int v, int min, int max) {
         return Math.max(min, Math.min(max, v));
     }

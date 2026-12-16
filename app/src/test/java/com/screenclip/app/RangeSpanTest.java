@@ -9,6 +9,9 @@ public class RangeSpanTest {
         int[] scrolled = RangeSpan.rows(2500, 1000, 300, 800, true);
         expect(scrolled[0] == 300, "top " + scrolled[0]);
         expect(scrolled[1] == 2500 - (1000 - 800), "bottom " + scrolled[1]);
+        expect(RangeSpan.isTap(3, 4, 8), "small move is a tap");
+        expect(!RangeSpan.isTap(30, 0, 20), "drag is not a tap");
+        expect(RangeSpan.tapSlopPx(8, 20) == 20, "slop floor");
         System.out.println("RangeSpanTest ok");
     }
 
