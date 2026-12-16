@@ -22,6 +22,9 @@ public class SectionGridTest {
 
         int[] pages = SectionGrid.pagesBetween(1, 50);
         expect(pages.length == 50 && pages[0] == 1 && pages[49] == 50, "pages 1 through 50");
+        int[] slice = SectionGrid.slicePages(pages, 1, 50);
+        expect(slice.length == 50 && slice[0] == 1 && slice[49] == 50, "the remembered list is the route");
+        expect(SectionGrid.slicePages(pages, 2, 80).length == 0, "a page outside the plan is not a joint");
         expect(SectionGrid.sectionCount(SectionGrid.PAGE, 1, 50, h) == 50, "plan remembers 50 pages");
 
         int rawH = 50 * h;

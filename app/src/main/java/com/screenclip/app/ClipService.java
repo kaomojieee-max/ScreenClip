@@ -134,6 +134,7 @@ public class ClipService extends AccessibilityService
     private int sectionPlanKind = SectionGrid.NONE;
     private int sectionPlanMin;
     private int sectionPlanMax;
+    private int[] plannedSections = new int[0];
     private int pageStep;
     private int pageHeld = -1;
     private boolean pageLowerIsEnd;
@@ -934,6 +935,7 @@ public class ClipService extends AccessibilityService
         startKind = SectionGrid.NONE;
         endKind = SectionGrid.NONE;
         sectionPlanKind = SectionGrid.NONE;
+        plannedSections = new int[0];
         wantEndShot = false;
         wantScrollFrame = false;
         rangeShotBusy = false;
@@ -1030,11 +1032,20 @@ public class ClipService extends AccessibilityService
      */
     private String sectionReadyMessage() {
         ContentSections.Mark mark = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
-        sectionPlanKind = mark.kind;
         sectionPlanMin = mark.min;
         sectionPlanMax = mark.max;
-        int count = SectionGrid.sectionCount(mark.kind, mark.min, mark.max, rangeScreenH);
-        if (count > 1) return getString(R.string.toast_range_pages, count);
+        if (mark.kind == SectionGrid.PAGE && mark.max > mark.min) {
+            plannedSections = SectionGrid.pagesBetween(mark.min, mark.max);
+            sectionPlanKind = SectionGrid.PAGE;
+            return getString(R.string.toast_range_pages, plannedSections.length);
+        }
+        if (mark.kind == SectionGrid.PIXEL && mark.max - mark.min > Math.max(1, rangeScreenH) / 2) {
+            plannedSections = SectionGrid.pixelJoints(mark.min, mark.max, rangeScreenH);
+            sectionPlanKind = SectionGrid.PIXEL;
+            return getString(R.string.toast_range_pages, plannedSections.length - 1);
+        }
+        plannedSections = new int[0];
+        sectionPlanKind = SectionGrid.NONE;
         return getString(R.string.toast_range_tap_start);
     }
 
@@ -1789,8 +1800,7 @@ public class ClipService extends AccessibilityService
      */
     private boolean beginRuled(int token) {
         if (sectionStartBmp == null || sectionEndBmp == null) return false;
-        if (startKind == SectionGrid.PAGE
-                && (sectionPlanKind == SectionGrid.PAGE || sectionPlanKind == SectionGrid.NONE)) {
+        if (startKind == SectionGrid.PAGE && sectionPlanKind == SectionGrid.PAGE) {
             return beginPages(token);
         }
         if (startKind != SectionGrid.PIXEL) return false;
@@ -1836,7 +1846,8 @@ public class ClipService extends AccessibilityService
      * 画面全体は足さない。重なりが測れた分だけ足し、ページの中も進んだ分は残す。
      */
     private boolean beginPages(int token) {
-        int[] pages = SectionGrid.pagesBetween(scrollAtStart, scrollAtEnd);
+        int[] pages = SectionGrid.slicePages(plannedSections, scrollAtStart, scrollAtEnd);
+        if (pages.length == 0) return false;
         if (pages.length <= 1 && picturesMatch(sectionEndBmp)) {
             deliverSectionImage(token, true);
             return true;
@@ -1889,14 +1900,16 @@ public class ClipService extends AccessibilityService
         }
         StitchMath.Shift step = SectionPages.shift(earlier, sectionPrev, 0, 0);
         int h = sectionPrev.getHeight();
-        boolean overlapped = step != null && step.confident && step.dy > 4 && step.dy < h;
+        int seam = step == null
+                ? SectionSpan.SEAM_UNCERTAIN
+                : SectionSpan.seamKind(step.confident, step.ncc, step.dy, h);
         boolean oneSection = index != pageHeld && Math.abs(jumped) == 1;
-        int min = Math.max(dp(48), Math.max(1, rangeScreenH) * 12 / 100);
-        if (!overlapped && !(oneSection && gestureSpan <= min)) {
+        if (seam == SectionSpan.SEAM_UNCERTAIN || (seam == SectionSpan.SEAM_SEPARATE && !oneSection)) {
             earlier.recycle();
             scrollBy(pageStep <= 0, gestureSpan, () -> missPage(token));
             return;
         }
+        boolean overlapped = seam == SectionSpan.SEAM_OVERLAP;
         int dy = overlapped ? step.dy : 0;
         boolean committed = commitPageJoin(sectionPrev, dy, overlapped, pageLowerIsEnd);
         boolean stillEnd = pageLowerIsEnd && !committed;
@@ -1918,7 +1931,9 @@ public class ClipService extends AccessibilityService
         if (lower == null) return !lowerIsEnd;
         int h = lower.getHeight();
         int endY = lowerIsEnd ? frameEndY(h) : h;
-        int[] rows = SectionSpan.joinedRows(h, dy, overlapped, endY, lowerIsEnd);
+        int[] rows = overlapped
+                ? SectionSpan.joinedRows(h, dy, true, endY, lowerIsEnd)
+                : SectionSpan.separateRows(h, endY, lowerIsEnd);
         if (rows == null) return !lowerIsEnd;
         if (lowerIsEnd && overlapped && rows[0] == rows[1]) {
             rangeEndY = Math.round((endY + Math.max(dy, 0)) * rangeScreenH / (float) Math.max(1, h));
@@ -1972,22 +1987,13 @@ public class ClipService extends AccessibilityService
 
     private void missPage(int token) {
         stepFailures++;
-        if (stepFailures >= 10) {
+        if (stepFailures >= 36) {
             abandonSection(token);
             return;
         }
         int h = Math.max(1, rangeScreenH);
-        int min = Math.max(dp(48), h * 12 / 100);
-        if (gestureSpan <= min) {
-            boolean forward = pageStep > 0;
-            if (ContentSections.scrollOne(getRootInActiveWindow(), forward)) {
-                main.postDelayed(() -> acceptPage(token), 380);
-                return;
-            }
-            abandonSection(token);
-            return;
-        }
-        gestureSpan = Math.max(min, gestureSpan / 2);
+        int[] fraction = {40, 25, 15, 55, 70, 33, 20, 48};
+        gestureSpan = Math.max(dp(48), h * fraction[stepFailures % fraction.length] / 100);
         stepPage(token);
     }
 
@@ -2031,6 +2037,11 @@ public class ClipService extends AccessibilityService
             return;
         }
         int newTop = SectionGrid.top(scrollKind, now.current, h);
+        if (sectionPlanKind == SectionGrid.PIXEL && !SectionGrid.insidePlan(plannedSections, newTop)) {
+            earlier.recycle();
+            missUp(token);
+            return;
+        }
         if (newTop >= coveredFrom - 2) {
             earlier.recycle();
             missUp(token);

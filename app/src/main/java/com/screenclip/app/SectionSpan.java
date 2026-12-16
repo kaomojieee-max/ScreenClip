@@ -5,20 +5,25 @@ final class SectionSpan {
     private SectionSpan() {
     }
 
+    static final int SEAM_UNCERTAIN = 0;
+    static final int SEAM_OVERLAP = 1;
+    static final int SEAM_SEPARATE = 2;
+
     /**
-     * 下の画面から足す行。重なっているときは、重なった分を除いた新しい行だけ。
-     * 重なりが無いと分かったときは全面。終了タップより下は入れない。
-     * 終了が重なりの中なら {top, top}。
+     * 重なりが測れたときだけ OVERLAP。相関がとても低いときだけ SEPARATE。
+     * 測れなかっただけなら UNCERTAIN で、画面全体は足さない。
      */
+    static int seamKind(boolean confident, double ncc, int dy, int frameH) {
+        if (frameH <= 1) return SEAM_UNCERTAIN;
+        if (dy > 4 && dy < frameH && (confident || ncc >= 0.55)) return SEAM_OVERLAP;
+        if (!confident && ncc >= 0 && ncc < 0.30) return SEAM_SEPARATE;
+        return SEAM_UNCERTAIN;
+    }
+
+    /** 重なりが測れたとき、下の画面の新しい行だけ。測れていなければ null。 */
     static int[] joinedRows(int frameH, int dy, boolean overlapped, int endY, boolean isEnd) {
-        if (frameH <= 1) return null;
-        int top;
-        if (overlapped) {
-            if (dy <= 4 || dy >= frameH) return null;
-            top = frameH - dy;
-        } else {
-            top = 0;
-        }
+        if (!overlapped || frameH <= 1 || dy <= 4 || dy >= frameH) return null;
+        int top = frameH - dy;
         int bot = frameH;
         if (isEnd) {
             int tap = Math.max(0, Math.min(Math.max(endY, 0), frameH));
@@ -27,6 +32,15 @@ final class SectionSpan {
         }
         if (bot <= top) return null;
         return new int[]{top, bot};
+    }
+
+    /** 重なっていないと確かめられたときだけ、上端から足す。終了タップより下は入れない。 */
+    static int[] separateRows(int frameH, int endY, boolean isEnd) {
+        if (frameH <= 1) return null;
+        int bot = frameH;
+        if (isEnd) bot = Math.max(0, Math.min(Math.max(endY, 0), frameH));
+        if (bot <= 0) return new int[]{0, 0};
+        return new int[]{0, bot};
     }
 
     /** 下へ dy 行進んだとき、次の画面で新しく見えた行。使えない移動なら null。 */

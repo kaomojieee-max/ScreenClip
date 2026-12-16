@@ -48,6 +48,41 @@ final class SectionGrid {
         return false;
     }
 
+    /** 覚えてあるページ列から、開始と終了のあいだだけを取り出す。列に無い番号は使わない。 */
+    static int[] slicePages(int[] pages, int start, int end) {
+        if (pages == null || pages.length == 0) return new int[0];
+        int a = -1;
+        int b = -1;
+        for (int i = 0; i < pages.length; i++) {
+            if (pages[i] == start) a = i;
+            if (pages[i] == end) b = i;
+        }
+        if (a < 0 || b < 0) return new int[0];
+        int n = Math.abs(b - a) + 1;
+        int[] out = new int[n];
+        int step = b >= a ? 1 : -1;
+        for (int i = 0; i < n; i++) out[i] = pages[a + step * i];
+        return out;
+    }
+
+    /** 画素の区間の境目。min から max まで、画面の高さごと。 */
+    static int[] pixelJoints(int min, int max, int screenH) {
+        int count = sectionCount(PIXEL, min, max, screenH);
+        if (count <= 0) return new int[0];
+        int cell = Math.max(1, screenH);
+        int[] edges = new int[count + 1];
+        for (int i = 0; i < count; i++) edges[i] = min + i * cell;
+        edges[count] = Math.max(edges[count - 1] + 1, max);
+        return edges;
+    }
+
+    static boolean insidePlan(int[] joints, int pos) {
+        if (joints == null || joints.length < 2) return false;
+        int lo = Math.min(joints[0], joints[joints.length - 1]);
+        int hi = Math.max(joints[0], joints[joints.length - 1]);
+        return pos >= lo - 2 && pos <= hi + 2;
+    }
+
     /** 開始ページから終了ページまで。先頭は開始、末尾は終了。 */
     static int[] pagesBetween(int startPage, int endPage) {
         int n = Math.abs(endPage - startPage) + 1;
