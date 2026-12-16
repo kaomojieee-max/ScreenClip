@@ -39,12 +39,15 @@ public class SectionGridTest {
         int[] below = SectionGrid.clipToDocument(800, 0, 500, 1000, 5000);
         expect(below != null && below[0] == 200 && below[1] == 500, "only rows below the start screen are kept");
         expect(SectionGrid.sectionCount(SectionGrid.PAGE, 1, 50, h) == 50, "plan remembers 50 pages");
-        int[] content = SectionGrid.contentJoints(0, 5000, 400);
-        expect(content.length > 2 && content[0] == 0 && content[content.length - 1] == 5000,
-                "content joints span the document");
-        expect(content[1] - content[0] == 400, "content joints use the block height, not the screen");
-        int[] screen = SectionGrid.pixelJoints(0, 5000, 1000);
-        expect(content[1] != screen[1], "a content section is not one screen");
+        int[] blocks = SectionGrid.blockEdges(1000, 0, 5000, new int[]{120, 800}, new int[]{640, 1400});
+        expect(blocks.length >= 2 && blocks[0] == 0 && blocks[blocks.length - 1] == 5000,
+                "block edges span the scroll");
+        expect(containsEdge(blocks, 1120) && containsEdge(blocks, 1640) && containsEdge(blocks, 1800),
+                "edges are the block tops and bottoms");
+        expect(!containsEdge(blocks, 400) && !containsEdge(blocks, 1000),
+                "equal widths are not content edges");
+        expect(SectionGrid.blockEdges(0, 0, 5000, new int[0], new int[0]).length == 0,
+                "no blocks means no invented sections");
         int[] full = SectionGrid.unsavedRows(1000, 0, 1000, 1000);
         expect(full != null && full[0] == 0 && full[1] == 1000, "an untouched page is kept once");
         int[] rest = SectionGrid.unsavedRows(1000, 0, 1000, 700);
@@ -73,6 +76,13 @@ public class SectionGridTest {
         expect(docEnd == 480, "pixel end row");
         expect(SectionGrid.point(SectionGrid.PAGE, 2, 80, 1000) < 0, "page tap is not a document pixel");
         System.out.println("SectionGridTest ok");
+    }
+
+    private static boolean containsEdge(int[] edges, int value) {
+        for (int edge : edges) {
+            if (edge == value) return true;
+        }
+        return false;
     }
 
     private static void expect(boolean ok, String detail) {

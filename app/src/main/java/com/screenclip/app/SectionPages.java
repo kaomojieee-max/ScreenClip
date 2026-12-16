@@ -169,21 +169,32 @@ final class SectionPages {
         int[] a = new int[w];
         int[] b = new int[w];
         for (int k = 8; k <= max; k += 8) {
-            int frameY = frameIsAbove ? frame.getHeight() - k : k - 1;
-            int stripY = frameIsAbove ? k - 1 : strip.getHeight() - k;
-            if (frameY < 0 || stripY < 0 || frameY >= frame.getHeight() || stripY >= strip.getHeight()) break;
-            frame.getPixels(a, 0, w, 0, frameY, w, 1);
-            strip.getPixels(b, 0, w, 0, stripY, w, 1);
-            long sum = 0;
-            int n = 0;
-            for (int x = 0; x < w; x += step) {
-                sum += Math.abs(lum(a[x]) - lum(b[x]));
-                n++;
-            }
-            if (n == 0 || sum / (double) n > 8) break;
+            if (!insetMatches(frame, strip, frameIsAbove, w, k, 4, step, a, b)) continue;
+            if (k >= 16 && !insetMatches(frame, strip, frameIsAbove, w, k, 12, step, a, b)) continue;
             best = k;
         }
         return best;
+    }
+
+    /** 端の1行ではなく、重なりの内側の行が合うか。 */
+    private static boolean insetMatches(Bitmap frame, Bitmap strip, boolean frameIsAbove,
+                                        int w, int overlap, int inset, int step, int[] a, int[] b) {
+        int depth = overlap - inset;
+        if (depth < 1) return false;
+        int frameY = frameIsAbove ? frame.getHeight() - depth : depth - 1;
+        int stripY = frameIsAbove ? depth - 1 : strip.getHeight() - depth;
+        if (frameY < 0 || stripY < 0 || frameY >= frame.getHeight() || stripY >= strip.getHeight()) {
+            return false;
+        }
+        frame.getPixels(a, 0, w, 0, frameY, w, 1);
+        strip.getPixels(b, 0, w, 0, stripY, w, 1);
+        long sum = 0;
+        int n = 0;
+        for (int x = 0; x < w; x += step) {
+            sum += Math.abs(lum(a[x]) - lum(b[x]));
+            n++;
+        }
+        return n > 0 && sum / (double) n <= 8;
     }
 
     private static int lum(int color) {

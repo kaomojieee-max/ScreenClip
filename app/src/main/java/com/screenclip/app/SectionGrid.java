@@ -77,22 +77,40 @@ final class SectionGrid {
     }
 
     /**
-     * 文書全体を、内容の高さで区切る。画面の高さでは切らない。
-     * 境目は min から max まで。最後の境目は max。
+     * 内容の塊の上下を、文書の位置に置いた境目。
+     * 同じ幅では切らない。塊が無ければ区間は作らない。
      */
-    static int[] contentJoints(int min, int max, int blockH) {
-        if (max <= min || blockH <= 0) return new int[0];
-        int span = max - min;
-        int cell = Math.max(1, blockH);
-        int count = (span + cell - 1) / cell;
-        if (count > 60) {
-            cell = (span + 59) / 60;
-            count = (span + cell - 1) / cell;
+    static int[] blockEdges(int origin, int min, int max, int[] tops, int[] bottoms) {
+        if (max <= min || tops == null || bottoms == null || tops.length == 0) return new int[0];
+        int n = Math.min(tops.length, bottoms.length);
+        int[] raw = new int[n * 2 + 2];
+        int count = 0;
+        raw[count++] = min;
+        boolean any = false;
+        for (int i = 0; i < n; i++) {
+            int a = origin + tops[i];
+            int b = origin + bottoms[i];
+            if (b < a) {
+                int swap = a;
+                a = b;
+                b = swap;
+            }
+            if (b - a < 8) continue;
+            any = true;
+            if (a > min && a < max) raw[count++] = a;
+            if (b > min && b < max) raw[count++] = b;
         }
-        if (count <= 0) return new int[0];
-        int[] edges = new int[count + 1];
-        for (int i = 0; i < count; i++) edges[i] = min + i * cell;
-        edges[count] = max;
+        if (!any) return new int[0];
+        raw[count++] = max;
+        java.util.Arrays.sort(raw, 0, count);
+        int w = 0;
+        for (int i = 0; i < count; i++) {
+            if (w > 0 && raw[i] == raw[w - 1]) continue;
+            raw[w++] = raw[i];
+        }
+        if (w < 2) return new int[0];
+        int[] edges = new int[w];
+        System.arraycopy(raw, 0, edges, 0, w);
         return edges;
     }
 
