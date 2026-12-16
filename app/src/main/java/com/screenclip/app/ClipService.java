@@ -752,7 +752,7 @@ public class ClipService extends AccessibilityService
         }
         String url = prefs.getString(Prefs.KEY_CHAT_URL, "");
         url = url == null ? "" : url.trim();
-        if (mode == Prefs.SEND_COPY || url.isEmpty()) {
+        if (!SendFlow.mayOpen(true, mode == Prefs.SEND_COPY, url.isEmpty())) {
             if (Build.VERSION.SDK_INT < 33) toast(getString(R.string.toast_copied));
             showOutcome(true);
             return;
@@ -762,7 +762,7 @@ public class ClipService extends AccessibilityService
         setStatus(ButtonAppearance.STATUS_SENDING);
         final int gen = ++deliverGen;
         final String openUrl = url;
-        // 単押しは takeScreenshot のコールバックから来ている。同じターンでブラウザを開くと
+        // 単押しは takeScreenshot のコールバックから来ている。同じターンで開くと
         // システムが startActivity を捨てる。範囲撮影と同じく、ファイルを書き終えてから開く。
         main.postDelayed(() -> {
             if (gen != deliverGen || !busy) return;

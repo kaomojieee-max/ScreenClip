@@ -14,6 +14,10 @@ public class UrlOpenerTest {
         prefersDefaultBrowserOverChatApp();
         skipsResolverAndChatApp();
         fallsBackToKnownBrowser();
+        chatAppHandlesOwnUrlBeforeBrowser();
+        shareUrlStillPrefersInstalledApp();
+        unknownHostDoesNotPreferChatApp();
+        appThatCannotHandleUrlFallsBackToBrowser();
         System.out.println("UrlOpenerTest ok");
     }
 
@@ -66,6 +70,68 @@ public class UrlOpenerTest {
         List<UrlOpener.Handler> ordered = UrlOpener.orderedBrowsers("android", handlers);
         expect(ordered.size() == 1, ordered);
         expect(ordered.get(0).packageName.equals("com.sec.android.app.sbrowser"), ordered);
+    }
+
+    private static void chatAppHandlesOwnUrlBeforeBrowser() {
+        List<UrlOpener.Handler> urlHandlers = Arrays.asList(
+                new UrlOpener.Handler("com.android.chrome", "com.google.android.apps.chrome.Main"),
+                new UrlOpener.Handler("com.anthropic.claude", "com.anthropic.claude.MainActivity")
+        );
+        List<UrlOpener.Handler> browsers = Collections.singletonList(
+                new UrlOpener.Handler("com.android.chrome", "com.google.android.apps.chrome.Main")
+        );
+        List<UrlOpener.Handler> ordered = UrlOpener.orderedOpeners(
+                "https://claude.ai/chat/abc", "com.android.chrome", urlHandlers, browsers);
+        expect(ordered.get(0).packageName.equals("com.anthropic.claude"), ordered);
+        expect(ordered.get(0).className.equals("com.anthropic.claude.MainActivity"), ordered);
+        expect(ordered.get(1).packageName.equals("com.android.chrome"), ordered);
+
+        List<UrlOpener.Handler> gpt = Arrays.asList(
+                new UrlOpener.Handler("com.openai.chatgpt", "com.openai.chatgpt.MainActivity"),
+                new UrlOpener.Handler("org.mozilla.firefox", "org.mozilla.firefox.App")
+        );
+        List<UrlOpener.Handler> gptOrdered = UrlOpener.orderedOpeners(
+                "https://chatgpt.com/c/abc", null, gpt, gpt);
+        expect(gptOrdered.get(0).packageName.equals("com.openai.chatgpt"), gptOrdered);
+        List<UrlOpener.Handler> legacy = UrlOpener.orderedOpeners(
+                "https://chat.openai.com/c/abc", null,
+                Collections.singletonList(new UrlOpener.Handler("com.openai.chat", "com.openai.chat.Main")),
+                browsers);
+        expect(legacy.get(0).packageName.equals("com.openai.chat"), legacy);
+    }
+
+    private static void shareUrlStillPrefersInstalledApp() {
+        List<UrlOpener.Handler> handlers = Arrays.asList(
+                new UrlOpener.Handler("com.android.intentresolver", "com.android.intentresolver.Chooser"),
+                new UrlOpener.Handler("com.openai.chatgpt", "com.openai.chatgpt.MainActivity"),
+                new UrlOpener.Handler("com.android.chrome", "com.google.android.apps.chrome.Main")
+        );
+        List<UrlOpener.Handler> ordered = UrlOpener.orderedOpeners(
+                "https://chatgpt.com/share/abc", "android", handlers, handlers);
+        expect(ordered.get(0).packageName.equals("com.openai.chatgpt"), ordered);
+        expect(!ordered.get(0).packageName.equals("android"), ordered);
+        for (UrlOpener.Handler h : ordered) {
+            expect(!UrlOpener.isResolver(h.packageName), h.packageName);
+        }
+    }
+
+    private static void unknownHostDoesNotPreferChatApp() {
+        List<UrlOpener.Handler> handlers = Arrays.asList(
+                new UrlOpener.Handler("com.anthropic.claude", "com.anthropic.claude.MainActivity"),
+                new UrlOpener.Handler("com.android.chrome", "com.google.android.apps.chrome.Main")
+        );
+        List<UrlOpener.Handler> ordered = UrlOpener.orderedOpeners(
+                "https://example.com/page", "com.android.chrome", handlers, handlers);
+        expect(ordered.get(0).packageName.equals("com.android.chrome"), ordered);
+    }
+
+    private static void appThatCannotHandleUrlFallsBackToBrowser() {
+        List<UrlOpener.Handler> browsers = Collections.singletonList(
+                new UrlOpener.Handler("com.android.chrome", "com.google.android.apps.chrome.Main")
+        );
+        List<UrlOpener.Handler> ordered = UrlOpener.orderedOpeners(
+                "https://claude.ai/chat/abc", null, Collections.emptyList(), browsers);
+        expect(ordered.size() == 1 && ordered.get(0).packageName.equals("com.android.chrome"), ordered);
     }
 
     private static void fallsBackToKnownBrowser() {

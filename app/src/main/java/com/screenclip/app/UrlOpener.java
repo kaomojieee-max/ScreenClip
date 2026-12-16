@@ -7,16 +7,20 @@ import java.util.Locale;
 /**
  * 貼られたチャットURLの開き方。
  *
- * 暗黙の ACTION_VIEW は、claude.ai / chatgpt.com のアプリリンクで
- * Claude や ChatGPT のアプリが開く。外部から開いた会話は、そのアプリでは
- * 閲覧専用になる。ログイン済みの編集画面はブラウザ側にある。
+ * 自分の会話は claude.ai/chat/… と chatgpt.com/c/…（または chat.openai.com/c/…）。
+ * 共有スナップショットは /share/ や /public/ で、ID も別なので書き換えられない。
+ * 閲覧専用になるのはその共有URLと、ブラウザが以前の共有タブを使い回したとき。
+ * ChatGPT の /c/ はアプリの既存会話を開くディープリンクとして確認されている。
  *
- * v1.3 は resolveActivity のパッケージへ setPackage した。Android 11 以降では
- * それがリゾルバだと startActivity が例外を出さずに捨てられ、単押しでも飛ばない。
- * ブラウザの Activity を ComponentName で明示する。Browser.EXTRA_APPLICATION_ID は
- * 付けない。付けると、共有ページのタブを使い回す。
+ * そのホストを扱える Claude / ChatGPT アプリがあれば、その Activity を明示して開く。
+ * アプリが無い、またはそのURLを扱えないときだけブラウザに落とす。
+ * リゾルバへ setPackage すると startActivity が例外なしで捨てられるので、使わない。
+ * Browser.EXTRA_APPLICATION_ID は付けない。共有タブを使い回す。
  */
 final class UrlOpener {
+    static final String PKG_CLAUDE = "com.anthropic.claude";
+    static final String PKG_CHATGPT = "com.openai.chatgpt";
+    static final String PKG_CHATGPT_LEGACY = "com.openai.chat";
     static final String[] BROWSER_PREFERENCE = {
             "com.android.chrome",
             "com.chrome.beta",
@@ -77,9 +81,77 @@ final class UrlOpener {
     }
 
     static boolean isChatApp(String pkg) {
-        return "com.anthropic.claude".equals(pkg)
-                || "com.openai.chatgpt".equals(pkg)
-                || "com.openai.chat".equals(pkg);
+        return PKG_CLAUDE.equals(pkg) || PKG_CHATGPT.equals(pkg) || PKG_CHATGPT_LEGACY.equals(pkg);
+    }
+
+    static String hostOf(String url) {
+        if (url == null) return "";
+        int scheme = url.indexOf("://");
+        if (scheme < 0) return "";
+        int start = scheme + 3;
+        int end = url.length();
+        for (int i = start; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        String host = url.substring(start, end);
+        int at = host.lastIndexOf('@');
+        if (at >= 0) host = host.substring(at + 1);
+        int colon = host.indexOf(':');
+        if (colon >= 0) host = host.substring(0, colon);
+        return host.toLowerCase(Locale.US);
+    }
+
+    /** このホストの会話を開けるアプリ。入っていて、このURLの Intent を持つときだけ使う。 */
+    static List<String> chatPackagesForHost(String host) {
+        List<String> out = new ArrayList<>();
+        if (host == null || host.isEmpty()) return out;
+        String h = host.toLowerCase(Locale.US);
+        if (h.equals("claude.ai") || h.endsWith(".claude.ai")) {
+            out.add(PKG_CLAUDE);
+        } else if (h.equals("chatgpt.com") || h.endsWith(".chatgpt.com")
+                || h.equals("chat.openai.com") || h.equals("chatgpt.openai.com")) {
+            out.add(PKG_CHATGPT);
+            out.add(PKG_CHATGPT_LEGACY);
+        }
+        return out;
+    }
+
+    /**
+     * 開き先。先に、このURLを扱えるチャットアプリ。そのあとブラウザ。
+     * リゾルバは入れない。example.com 用のハンドラ一覧だけからはチャットアプリを選ばない。
+     */
+    static List<Handler> orderedOpeners(String url, String defaultBrowser,
+                                         List<Handler> urlHandlers, List<Handler> browserHandlers) {
+        List<Handler> ordered = new ArrayList<>();
+        for (String pkg : chatPackagesForHost(hostOf(url))) {
+            Handler h = usable(urlHandlers, pkg);
+            if (h != null) ordered.add(h);
+        }
+        List<Handler> browsers = new ArrayList<>();
+        if (browserHandlers != null) browsers.addAll(browserHandlers);
+        if (urlHandlers != null) {
+            for (Handler h : urlHandlers) {
+                if (h != null && !isChatApp(h.packageName)) browsers.add(h);
+            }
+        }
+        for (Handler h : orderedBrowsers(defaultBrowser, browsers)) {
+            if (!containsPackage(ordered, h.packageName)) ordered.add(h);
+        }
+        return ordered;
+    }
+
+    private static Handler usable(List<Handler> handlers, String pkg) {
+        if (handlers == null || pkg == null || isResolver(pkg)) return null;
+        for (Handler h : handlers) {
+            if (h == null || h.className == null || h.className.isEmpty()) continue;
+            if (!pkg.equals(h.packageName)) continue;
+            return h;
+        }
+        return null;
     }
 
     /** 画面を持たないリゾルバ。setPackage するとリンクが捨てられる。 */
