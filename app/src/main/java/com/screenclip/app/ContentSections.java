@@ -59,13 +59,19 @@ final class ContentSections {
                 rowCount = columns.getRowCount();
             }
             Blocks blocks = collectBlocks(scroll, screenW, screenH);
+            if (scroll != root) {
+                Blocks wider = collectBlocks(root, screenW, screenH);
+                if (wider.offscreen > blocks.offscreen) {
+                    blocks = wider;
+                }
+                scroll.recycle();
+            }
             tops = blocks.tops;
             bottoms = blocks.bottoms;
             keys = blocks.keys;
             rows = blocks.rows;
             index = blocks.index;
             offscreen = blocks.offscreen;
-            if (scroll != root) scroll.recycle();
         }
         root.recycle();
         return new Map(tops.length, pages, tops, bottoms, keys, rows, rowCount, index, offscreen);
@@ -205,42 +211,24 @@ final class ContentSections {
     }
 
     private static Blocks collectBlocks(AccessibilityNodeInfo scroll, int screenW, int screenH) {
-        int count = Math.min(scroll.getChildCount(), 60);
-        int[] tops = new int[count];
-        int[] bottoms = new int[count];
-        String[] keys = new String[count];
-        int[] rows = new int[count];
-        int[] index = new int[count];
+        int count = Math.min(scroll.getChildCount(), 80);
+        int[] tops = new int[count * 4];
+        int[] bottoms = new int[count * 4];
+        String[] keys = new String[count * 4];
+        int[] rows = new int[count * 4];
+        int[] index = new int[count * 4];
         int n = 0;
         int offscreen = 0;
-        int lastBottom = -100000;
-        for (int i = 0; i < count; i++) {
+        int[] box = new int[]{n, offscreen};
+        for (int i = 0; i < count && box[0] < tops.length; i++) {
             AccessibilityNodeInfo child = scroll.getChild(i);
             if (child == null) continue;
-            Rect rect = new Rect();
-            child.getBoundsInScreen(rect);
-            String key = blockKey(child);
-            int row = rowIndex(child);
+            harvest(child, i, screenW, screenH, 0, tops, bottoms, keys, rows, index, box);
             child.recycle();
-            if (rect.height() < 32 || rect.width() < Math.max(1, screenW) / 5) continue;
-            if (rect.bottom < -screenH * 60 || rect.top > screenH * 60) continue;
-            boolean outside = rect.bottom <= 0 || rect.top >= screenH;
-            int top = rect.top;
-            int bottom = rect.bottom;
-            if (top <= lastBottom + 8) {
-                if (n > 0) bottoms[n - 1] = Math.max(bottoms[n - 1], bottom);
-                lastBottom = Math.max(lastBottom, bottom);
-                continue;
-            }
-            tops[n] = top;
-            bottoms[n] = bottom;
-            keys[n] = key;
-            rows[n] = row;
-            index[n] = i;
-            if (outside) offscreen++;
-            n++;
-            lastBottom = bottom;
         }
+        n = box[0];
+        offscreen = box[1];
+        n = sortByTop(tops, bottoms, keys, rows, index, n);
         int[] outTop = new int[n];
         int[] outBot = new int[n];
         String[] outKey = new String[n];
@@ -252,6 +240,100 @@ final class ContentSections {
         System.arraycopy(rows, 0, outRow, 0, n);
         System.arraycopy(index, 0, outIndex, 0, n);
         return new Blocks(outTop, outBot, outKey, outRow, outIndex, offscreen);
+    }
+
+    /**
+     * 画面の外にすでに置かれている範囲も区間にする。
+     * 大きな子が複数ある入れ物は、入れ物ではなくその子を範囲にする。
+     * スクロールはしない。
+     */
+    private static void harvest(AccessibilityNodeInfo node, int parentIndex, int screenW, int screenH,
+            int depth, int[] tops, int[] bottoms, String[] keys, int[] rows, int[] index, int[] box) {
+        if (node == null || depth > 5 || box[0] >= tops.length) return;
+        Rect rect = new Rect();
+        node.getBoundsInScreen(rect);
+        int kids = node.getChildCount();
+        int bigKids = 0;
+        int look = Math.min(kids, 40);
+        if (depth < 5 && look > 1) {
+            for (int i = 0; i < look; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) continue;
+                Rect childRect = new Rect();
+                child.getBoundsInScreen(childRect);
+                child.recycle();
+                if (largeBlock(childRect, screenW, screenH)) bigKids++;
+            }
+        }
+        if (bigKids >= 2) {
+            for (int i = 0; i < look && box[0] < tops.length; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) continue;
+                harvest(child, parentIndex, screenW, screenH, depth + 1, tops, bottoms, keys, rows, index, box);
+                child.recycle();
+            }
+            return;
+        }
+        if (largeBlock(rect, screenW, screenH)) {
+            int n = box[0];
+            tops[n] = rect.top;
+            bottoms[n] = rect.bottom;
+            keys[n] = blockKey(node);
+            rows[n] = rowIndex(node);
+            index[n] = parentIndex;
+            if (rect.bottom <= 0 || rect.top >= screenH) box[1]++;
+            box[0] = n + 1;
+            return;
+        }
+        for (int i = 0; i < look && box[0] < tops.length; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            harvest(child, parentIndex, screenW, screenH, depth + 1, tops, bottoms, keys, rows, index, box);
+            child.recycle();
+        }
+    }
+
+    private static boolean largeBlock(Rect rect, int screenW, int screenH) {
+        if (rect.height() < 32 || rect.width() < Math.max(1, screenW) / 5) return false;
+        return rect.bottom >= -screenH * 60 && rect.top <= screenH * 60;
+    }
+
+    private static int sortByTop(int[] tops, int[] bottoms, String[] keys, int[] rows, int[] index, int n) {
+        for (int i = 1; i < n; i++) {
+            int top = tops[i];
+            int bottom = bottoms[i];
+            String key = keys[i];
+            int row = rows[i];
+            int at = index[i];
+            int j = i;
+            while (j > 0 && tops[j - 1] > top) {
+                tops[j] = tops[j - 1];
+                bottoms[j] = bottoms[j - 1];
+                keys[j] = keys[j - 1];
+                rows[j] = rows[j - 1];
+                index[j] = index[j - 1];
+                j--;
+            }
+            tops[j] = top;
+            bottoms[j] = bottom;
+            keys[j] = key;
+            rows[j] = row;
+            index[j] = at;
+        }
+        int w = 0;
+        for (int i = 0; i < n; i++) {
+            if (w > 0 && tops[i] <= bottoms[w - 1] + 8) {
+                bottoms[w - 1] = Math.max(bottoms[w - 1], bottoms[i]);
+                continue;
+            }
+            tops[w] = tops[i];
+            bottoms[w] = bottoms[i];
+            keys[w] = keys[i];
+            rows[w] = rows[i];
+            index[w] = index[i];
+            w++;
+        }
+        return w;
     }
 
     /** 文書の行番号。見える順の 0 始まりにはしない。無ければ -1。 */

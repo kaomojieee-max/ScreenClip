@@ -1206,10 +1206,11 @@ public class ClipService extends AccessibilityService
     }
 
     /**
-     * 選択の前に、文書を区間に分ける。スクロールはしない。
+     * 選択の前に、文書を区間に分ける。画面は動かさない。
      * ページ番号がある文書は、1ページを1区間にする。
      * 画素の位置がある文書は、読めた先頭から末尾までを画面の高さで区切る。
-     * 今の項目番号が読める一覧は、1項目を1区間にする。番号が無いときは0番にしない。
+     * 番号が無い文書は、木に既にある範囲を、画面の外も含めて上から区切る。
+     * 行数だけを数えて空の枠を足すことはしない。
      */
     private String sectionReadyMessage() {
         android.graphics.Rect bounds = screenBounds();
@@ -1254,9 +1255,6 @@ public class ClipService extends AccessibilityService
             int count = Math.max(0, plannedSections.length - 1);
             if (count > 1) return getString(R.string.toast_range_blocks, count);
         }
-        if (blocks.rowCount > 1 && blocks.rowCount <= 500) {
-            return getString(R.string.toast_range_blocks, blocks.rowCount);
-        }
         plannedSections = new int[0];
         plannedHeights = new int[0];
         sectionSpanTop = new int[0][];
@@ -1267,8 +1265,9 @@ public class ClipService extends AccessibilityService
     }
 
     /**
-     * 選択の前に、見えている塊を区間にする。
-     * 文書の行番号が分かるときは、見えていない行もその番号の位置に置いておく。
+     * 選択の前に、木にある塊を区間にする。
+     * 文書の行番号が付いている塊は、その番号の位置に置く。
+     * 行数だけ分かって中身が無い枠は足さない。
      */
     private void adoptBlocks(ContentSections.Map blocks) {
         int n = 0;
@@ -1306,11 +1305,6 @@ public class ClipService extends AccessibilityService
         } else {
             lastSlots = new int[n];
             for (int i = 0; i < n; i++) lastSlots[i] = i;
-            if (rowCount > planKeys.length && rowCount <= 500) {
-                String[] full = new String[rowCount];
-                System.arraycopy(planKeys, 0, full, 0, planKeys.length);
-                planKeys = full;
-            }
         }
         lastTops = new int[n];
         lastBots = new int[n];
@@ -4147,22 +4141,6 @@ public class ClipService extends AccessibilityService
                 return SectionPages.crop(page, 0, top);
             }
         }
-        int[] band = buttonBand(start);
-        StitchMath.Shift rel = SectionPages.shift(start, page, band[0], band[1]);
-        if (rel != null && (rel.confident || rel.unchanged || rel.ncc >= 0.35)) {
-            float scale = sh > 0 ? ph / (float) sh : 1f;
-            int dy = rel.dy;
-            if (pageIsBelow) {
-                int from = Math.round((sh - dy) * scale);
-                if (from < 0) from = 0;
-                if (from >= ph) return null;
-                return SectionPages.crop(page, from, ph);
-            }
-            int to = Math.round((-dy) * scale);
-            if (to > ph) to = ph;
-            if (to <= 0) return null;
-            return SectionPages.crop(page, 0, to);
-        }
         int overlap = pageIsBelow
                 ? SectionPages.sharedEdge(start, page, true)
                 : SectionPages.sharedEdge(page, start, true);
@@ -4171,7 +4149,29 @@ public class ClipService extends AccessibilityService
             if (pageIsBelow) return SectionPages.crop(page, overlap, ph);
             return SectionPages.crop(page, 0, ph - overlap);
         }
-        return page.copy(Bitmap.Config.ARGB_8888, false);
+        if (ph > sh + 8) {
+            double topMad = edgeMad(page, start, 0);
+            double botMad = edgeMad(page, start, Math.max(0, ph - sh));
+            if (pageIsBelow && topMad + 6 < botMad) {
+                return SectionPages.crop(page, Math.min(sh, ph - 1), ph);
+            }
+            if (!pageIsBelow && botMad + 6 < topMad) {
+                return SectionPages.crop(page, 0, Math.max(1, ph - sh));
+            }
+        }
+        return null;
+    }
+
+    /** ページ画像の端と、開始画面がどれだけ違うか。 */
+    private double edgeMad(Bitmap page, Bitmap start, int offset) {
+        int w = Math.min(page.getWidth(), start.getWidth());
+        int rows = Math.min(start.getHeight(), page.getHeight() - offset);
+        if (w < 8 || rows < 8) return 255;
+        int[] a = new int[w * rows];
+        int[] b = new int[w * rows];
+        page.getPixels(a, 0, w, 0, offset, w, rows);
+        start.getPixels(b, 0, w, 0, 0, w, rows);
+        return bandMad(b, a, w, rows, 0);
     }
 
     /** 画面より高いページ画像の中で、開始画面が始まる行。縮めた座標では測らない。 */
@@ -4204,7 +4204,7 @@ public class ClipService extends AccessibilityService
                 best = offset;
             }
         }
-        return bestMad <= 24 ? best : -1;
+        return bestMad <= 40 ? best : -1;
     }
 
     private static double bandMad(int[] small, int[] tall, int w, int sh, int offset) {
@@ -4238,11 +4238,14 @@ public class ClipService extends AccessibilityService
             }
             int oldEndH = right == endPage ? right.getHeight() : left == endPage ? left.getHeight() : 0;
             boolean endOnRight = right == endPage;
-            int belowEnd = endOnRight ? SectionPages.sharedEdge(left, right, true) : 0;
+            boolean endOnLeft = left == endPage;
+            int addedAbove = 0;
+            if (endOnRight) addedAbove = SectionPages.sharedEdge(left, right, true);
+            else if (endOnLeft) addedAbove = SectionPages.sharedEdge(right, left, true);
             Bitmap grown = extendShot(left.copy(Bitmap.Config.ARGB_8888, false),
                     right.copy(Bitmap.Config.ARGB_8888, false));
             if (grown != null) {
-                if (endOnRight && grown.getHeight() > oldEndH) {
+                if (addedAbove > 0 && grown.getHeight() > oldEndH) {
                     endTapRow += grown.getHeight() - oldEndH;
                 }
                 pageTowardStart.set(i, grown);
