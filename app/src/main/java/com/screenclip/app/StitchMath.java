@@ -309,11 +309,11 @@ final class StitchMath {
         int x0 = w / 8;
         int x1 = Math.max(x0 + 1, w - w / 8);
         int step = Math.max(1, (x1 - x0) / 16);
-        Band wide = searchBand(upper, lower, w, h, 0, 4, x0, x1, step);
-        if (wide.mad <= 6 && wide.dy > 4 && wide.dy < h) return new Edge(wide.dy, true, false);
-        Band thin = searchBand(upper, lower, w, h, 0, 2, x0, x1, step);
-        if (thin.mad <= 6 && thin.dy > 4 && thin.dy < h) return new Edge(thin.dy, true, false);
-        if (thin.contrast >= 12 && thin.mad >= 30 && thin.mad < 200) return new Edge(0, false, true);
+        Band line = searchBand(upper, lower, w, h, 0, 1, x0, x1, step);
+        if (line.contrast < 8) line = searchBand(upper, lower, w, h, 1, 1, x0, x1, step);
+        if (line.contrast < 8) return new Edge(0, false, false);
+        if (line.mad <= 8 && line.dy > 0 && line.dy < h) return new Edge(line.dy, true, false);
+        if (line.mad >= 24 && line.mad < 200) return new Edge(0, false, true);
         return new Edge(0, false, false);
     }
 
