@@ -64,6 +64,38 @@ final class SectionPages {
         return out;
     }
 
+    /** 上から順に重ねる。開始画面の下側を先頭にはしない。 */
+    static Bitmap stack(java.util.List<Bitmap> strips) {
+        if (strips == null || strips.isEmpty()) return null;
+        Bitmap first = null;
+        int total = 0;
+        int w = 0;
+        for (Bitmap src : strips) {
+            if (src == null || src.getWidth() <= 0 || src.getHeight() <= 0) continue;
+            if (first == null) {
+                first = src;
+                w = src.getWidth();
+            }
+            total += src.getWidth() == w ? src.getHeight()
+                    : Math.max(1, src.getHeight() * w / src.getWidth());
+        }
+        if (first == null || w <= 0 || total <= 0) return null;
+        int[] fitted = SectionGrid.fitCanvas(w, total, SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);
+        Bitmap out = Bitmap.createBitmap(fitted[0], Math.max(1, fitted[1]), Bitmap.Config.RGB_565);
+        Canvas canvas = new Canvas(out);
+        int drawn = 0;
+        int consumed = 0;
+        for (Bitmap src : strips) {
+            if (src == null) continue;
+            int sh = src.getWidth() == w ? src.getHeight() : Math.max(1, src.getHeight() * w / src.getWidth());
+            consumed += sh;
+            Bitmap piece = src.getWidth() == w ? src : Bitmap.createScaledBitmap(src, w, sh, true);
+            drawn = paintPiece(canvas, piece, total, consumed, drawn, fitted[0], out.getHeight());
+            if (piece != src) piece.recycle();
+        }
+        return out;
+    }
+
     /** 帯を縮めて置く。下の帯は捨てない。 */
     private static int paintPiece(Canvas canvas, Bitmap piece, int total, int consumed,
                                   int drawn, int outW, int outH) {

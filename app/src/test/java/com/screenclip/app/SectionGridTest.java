@@ -29,6 +29,11 @@ public class SectionGridTest {
         int[] moved = SectionGrid.offsetSeam(joints, 2500, 1800, 1000);
         expect(moved != null && moved[0] == 0 && moved[1] == 700, "the joint distance is the seam");
         expect(SectionGrid.offsetSeam(joints, 2500, 1000, 1000) == null, "a jump of a full screen is not a seam");
+        int endTop = 1000;
+        int nextTop = 1300;
+        expect(nextTop - endTop == 300, "the first downward step is measured from the top of the end screen");
+        int[] down = SectionGrid.offsetSeam(joints, nextTop, endTop, 1000);
+        expect(down != null && down[1] == 300, "upward range can take the first step");
         int[] kept = SectionGrid.clipToDocument(0, 0, 400, 1000, 5000);
         expect(kept == null, "rows inside the start screen are not added again");
         int[] below = SectionGrid.clipToDocument(800, 0, 500, 1000, 5000);
