@@ -336,6 +336,55 @@ final class SectionGrid {
         return newTop + Math.max(1, frameH) < coveredFrom - 2;
     }
 
+    /**
+     * [from, to) が、重ならず抜けのない一続きで覆われているか。
+     * 0..400 と 600..1000 だけでは、0..1000 は覆っていない。
+     */
+    static boolean rangeSolid(int[][] spanTop, int[][] spanBot, int[] spanCount, int from, int to) {
+        if (to - from < 1) return true;
+        if (spanTop == null || spanBot == null || spanCount == null) return false;
+        int slots = Math.min(spanTop.length, Math.min(spanBot.length, spanCount.length));
+        int[] starts = new int[16];
+        int[] ends = new int[16];
+        int n = 0;
+        for (int i = 0; i < slots; i++) {
+            if (spanTop[i] == null || spanBot[i] == null) continue;
+            int count = Math.max(0, spanCount[i]);
+            int m = Math.min(count, Math.min(spanTop[i].length, spanBot[i].length));
+            for (int s = 0; s < m; s++) {
+                int a = Math.max(from, spanTop[i][s]);
+                int b = Math.min(to, spanBot[i][s]);
+                if (b - a < 1) continue;
+                if (n >= starts.length) {
+                    starts = java.util.Arrays.copyOf(starts, Math.max(16, n * 2));
+                    ends = java.util.Arrays.copyOf(ends, starts.length);
+                }
+                starts[n] = a;
+                ends[n] = b;
+                n++;
+            }
+        }
+        if (n == 0) return false;
+        for (int i = 1; i < n; i++) {
+            int as = starts[i];
+            int be = ends[i];
+            int j = i;
+            while (j > 0 && starts[j - 1] > as) {
+                starts[j] = starts[j - 1];
+                ends[j] = ends[j - 1];
+                j--;
+            }
+            starts[j] = as;
+            ends[j] = be;
+        }
+        int cursor = from;
+        for (int i = 0; i < n; i++) {
+            if (starts[i] > cursor) return false;
+            if (ends[i] > cursor) cursor = ends[i];
+        }
+        return cursor >= to;
+    }
+
     static int budget(int distance, int screenH) {
         int screen = Math.max(1, screenH);
         int span = distance > 0 ? distance : screen * 50;

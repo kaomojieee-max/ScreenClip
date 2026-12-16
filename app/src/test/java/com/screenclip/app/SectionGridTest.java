@@ -73,6 +73,18 @@ public class SectionGridTest {
                 "the gap between two pieces is not treated as already covered");
         int[][] repeat = SectionGrid.takeUncovered(one, spanTop, spanBot, spanCount, 0, 1000);
         expect(repeat.length == 0, "a section already in the image is not added again");
+        int[][] holeTop = new int[][]{new int[4]};
+        int[][] holeBot = new int[][]{new int[4]};
+        int[] holeCount = new int[]{0};
+        SectionGrid.takeUncovered(one, holeTop, holeBot, holeCount, 0, 400);
+        SectionGrid.takeUncovered(one, holeTop, holeBot, holeCount, 600, 1000);
+        expect(!SectionGrid.rangeSolid(holeTop, holeBot, holeCount, 0, 1000),
+                "a hole between sections is not a finished range");
+        expect(SectionGrid.rangeSolid(holeTop, holeBot, holeCount, 0, 400),
+                "a filled section is complete");
+        SectionGrid.takeUncovered(one, holeTop, holeBot, holeCount, 400, 600);
+        expect(SectionGrid.rangeSolid(holeTop, holeBot, holeCount, 0, 1000),
+                "filling the hole makes the range complete");
 
         int rawH = 50 * h;
         int[] fitted = SectionGrid.fitCanvas(640, rawH, SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);

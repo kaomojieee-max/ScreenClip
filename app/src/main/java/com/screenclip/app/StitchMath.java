@@ -321,6 +321,34 @@ final class StitchMath {
         return new Edge(0, false, false);
     }
 
+    /**
+     * 上の画像の下端と、下の画像の上端が何行同じか。
+     * 重なりが k 行なら、下の i 行目は上の (高さ - k + i) 行目と比べる。
+     * k は 1 から順に足して、合わない小さい k で止めない。合うもののうち最も長い k を返す。
+     */
+    static int sharedRows(int[] upper, int upperH, int[] lower, int lowerH, int w) {
+        if (upper == null || lower == null || w < 8 || upperH < 1 || lowerH < 1) return 0;
+        int max = Math.min(upperH, lowerH);
+        int step = Math.max(1, w / 24);
+        for (int k = max; k >= 1; k--) {
+            if (overlapRowsMatch(upper, upperH, lower, w, k, step)) return k;
+        }
+        return 0;
+    }
+
+    /** この k に対応する行が、端から端まで合うか。他の k の結果では止めない。 */
+    private static boolean overlapRowsMatch(int[] upper, int upperH, int[] lower, int w,
+                                           int overlap, int step) {
+        int samples = Math.min(overlap, 16);
+        for (int s = 0; s < samples; s++) {
+            int i = samples == 1 ? 0 : s * (overlap - 1) / (samples - 1);
+            int upperY = upperH - overlap + i;
+            if (upperY < 0 || upperY >= upperH || i >= lower.length / Math.max(1, w)) return false;
+            if (rowMadAt(upper, upperY, lower, i, w, 0, w, step) > 8) return false;
+        }
+        return true;
+    }
+
     /** 先頭行のずれで、少し下の行も同じだけずれているか。繰り返す行の別位置を捨てる。 */
     private static boolean agrees(int[] upper, int[] lower, int w, int h, int dy, int x0, int x1, int step) {
         int overlap = h - dy;

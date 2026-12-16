@@ -52,6 +52,16 @@ public class EdgeSeamTest {
                 "a short overlap is the seam, dy " + seam.dy);
         StitchMath.Edge split = StitchMath.junction(upperTex, alien, w, h);
         expect(split.apart && !split.matched, "no shared top edge means the pages do not overlap");
+
+        int overlap = 40;
+        int[] above = textured(w, h, 0);
+        int[] below = textured(w, h, h - overlap);
+        int shared = StitchMath.sharedRows(above, h, below, h, w);
+        expect(shared == overlap, "an overlap longer than one row is the long match, k " + shared);
+        int oneRow = StitchMath.sharedRows(above, h, textured(w, h, h - 1), h, w);
+        expect(oneRow == 1, "a single shared row is one row, k " + oneRow);
+        int none = StitchMath.sharedRows(above, h, alien, h, w);
+        expect(none == 0, "different rows share no edge, k " + none);
         System.out.println("EdgeSeamTest ok");
     }
 

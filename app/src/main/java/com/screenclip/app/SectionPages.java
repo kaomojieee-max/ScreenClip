@@ -195,56 +195,21 @@ final class SectionPages {
 
     /**
      * すでに足した帯と、これから足す画面が端で何行重なるか。
-     * frameIsAbove のときは、画面の下端と帯の上端を比べる。
+     * 重なりの候補 k ごとに、その k に対応する行どうしを比べる。
+     * 1行の比較が外れても、そこで止めない。合う最も長い k を返す。
      */
     static int sharedEdge(Bitmap frame, Bitmap strip, boolean frameIsAbove) {
         if (frame == null || strip == null || frame.isRecycled() || strip.isRecycled()) return 0;
         int w = Math.min(frame.getWidth(), strip.getWidth());
-        int max = Math.min(frame.getHeight(), strip.getHeight());
-        if (w < 8 || max < 1) return 0;
-        int step = Math.max(1, w / 24);
-        int best = 0;
-        int[] a = new int[w];
-        int[] b = new int[w];
-        for (int k = 1; k <= max; k++) {
-            if (!overlapAligned(frame, strip, frameIsAbove, w, k, 0, step, a, b)) break;
-            if (k > 1 && !overlapAligned(frame, strip, frameIsAbove, w, k, k - 1, step, a, b)) break;
-            best = k;
-        }
-        return best;
-    }
-
-    /**
-     * 重なりが k 行のとき、その中の i 行目どうしを比べる。
-     * 上の画像の下から k 行目が、下の画像の上から i 行目に対応する。
-     */
-    private static boolean overlapAligned(Bitmap frame, Bitmap strip, boolean frameIsAbove,
-                                          int w, int overlap, int index, int step, int[] a, int[] b) {
-        int frameY;
-        int stripY;
-        if (frameIsAbove) {
-            frameY = frame.getHeight() - overlap + index;
-            stripY = index;
-        } else {
-            frameY = index;
-            stripY = strip.getHeight() - overlap + index;
-        }
-        if (frameY < 0 || stripY < 0 || frameY >= frame.getHeight() || stripY >= strip.getHeight()) {
-            return false;
-        }
-        frame.getPixels(a, 0, w, 0, frameY, w, 1);
-        strip.getPixels(b, 0, w, 0, stripY, w, 1);
-        long sum = 0;
-        int n = 0;
-        for (int x = 0; x < w; x += step) {
-            sum += Math.abs(lum(a[x]) - lum(b[x]));
-            n++;
-        }
-        return n > 0 && sum / (double) n <= 8;
-    }
-
-    private static int lum(int color) {
-        return ((color >> 16) & 0xff) * 3 / 8 + ((color >> 8) & 0xff) / 2 + (color & 0xff) / 8;
+        int frameH = frame.getHeight();
+        int stripH = strip.getHeight();
+        if (w < 8 || frameH < 1 || stripH < 1) return 0;
+        int[] framePx = new int[w * frameH];
+        int[] stripPx = new int[w * stripH];
+        frame.getPixels(framePx, 0, w, 0, 0, w, frameH);
+        strip.getPixels(stripPx, 0, w, 0, 0, w, stripH);
+        if (frameIsAbove) return StitchMath.sharedRows(framePx, frameH, stripPx, stripH, w);
+        return StitchMath.sharedRows(stripPx, stripH, framePx, frameH, w);
     }
 
     static Bitmap crop(Bitmap src, int top, int bottom) {
