@@ -200,6 +200,9 @@ public class ClipService extends AccessibilityService
     private Bitmap probeBmp;
     /** 一度の移動で越えた画面。隣と確かめるまで残す。 */
     private Bitmap pendingJump;
+    /** 終了を開始の隣に置かず、ページを開始側から順に積む。 */
+    private boolean pageWalk;
+    private final java.util.ArrayList<Bitmap> pageTowardStart = new java.util.ArrayList<>();
     /** 重ならない画面を残したまま、飛ばした画面を戻って探している。 */
     private boolean fillingGap;
     /** 開始まで、区間を飛ばさず戻れた。 */
@@ -1974,6 +1977,7 @@ public class ClipService extends AccessibilityService
             sectionPrev = null;
         }
         sectionPrev = null;
+        clearPageWalk();
         releaseGap();
         for (Bitmap b : sectionStrips) {
             if (b != null && !b.isRecycled()) b.recycle();
@@ -3749,7 +3753,17 @@ public class ClipService extends AccessibilityService
      * あいだを埋めるまでは、この2つが隣でも保存しない。
      */
     private void commitPendingEnd() {
-        if (!pendingEnd || pendingN < 1 || lastSlots.length == 0 || captureStep == 0) return;
+        if (!pendingEnd || pendingN < 1) return;
+        if (sectionStartBmp != null && sectionEndBmp != null
+                && pictureMoved(sectionStartBmp, sectionEndBmp)) {
+            pageWalk = true;
+            endBlock = -1;
+            endKey = null;
+            pageTowardStart.clear();
+            pageTowardStart.add(sectionEndBmp.copy(Bitmap.Config.ARGB_8888, false));
+            return;
+        }
+        if (lastSlots.length == 0 || captureStep == 0) return;
         int at = captureStep < 0 ? lastSlots[lastSlots.length - 1] + 1 : lastSlots[0];
         int[] slots = insertRun(at, pendingKeys, pendingN, pendingTops, pendingBots);
         if (pendingIndex < 0 || pendingIndex >= slots.length || slots[pendingIndex] < 0) return;
@@ -3761,7 +3775,7 @@ public class ClipService extends AccessibilityService
     private void noteJoined() {
         boolean meet = sectionStartBmp != null && sectionEndBmp != null
                 && !pictureMoved(sectionStartBmp, sectionEndBmp);
-        rangeJoined = meet || chainClosed;
+        rangeJoined = meet || (chainClosed && pendingJump == null);
     }
 
     /**
@@ -3783,12 +3797,29 @@ public class ClipService extends AccessibilityService
         gapAnchor = -1;
         fillingGap = false;
         chainClosed = false;
+        pageWalk = false;
+        clearPageWalk();
         releaseGap();
         stepSkipped = false;
         noteJoined();
         rememberShotPlan();
         if (pendingEnd) commitPendingEnd();
         holdPrev(sectionEndBmp);
+        if (pageWalk) {
+            if (probeBmp != null && probeBmp != sectionPrev && probeBmp != sectionStartBmp
+                    && probeBmp != sectionEndBmp && !probeBmp.isRecycled()) {
+                probeBmp.recycle();
+            }
+            probeBmp = sectionEndBmp.copy(Bitmap.Config.ARGB_8888, false);
+            probeSpan = dp(36);
+            probeStayed = false;
+            chainClosed = false;
+            stepBudget = SectionGrid.budget(0, Math.max(1, rangeScreenH));
+            stepFailures = 0;
+            sectionSteps = 0;
+            scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
+            return;
+        }
         prepareBlockCapture();
         captureMoved = false;
         rejectStillPlace = false;
@@ -3821,6 +3852,14 @@ public class ClipService extends AccessibilityService
 
     private void stepOpen(int token) {
         if (token != sectionToken || !rangeMode) return;
+        if (pageWalk) {
+            if (chainClosed && pendingJump == null) {
+                deliverPages(token);
+                return;
+            }
+            scrollBy(!openDown, Math.max(dp(36), probeSpan), () -> acceptOpen(token));
+            return;
+        }
         if (sectionPrev == null || sectionStartBmp == null) {
             abandonSection(token);
             return;
@@ -3863,6 +3902,126 @@ public class ClipService extends AccessibilityService
         scrollBy(openDown, gestureSpan, () -> acceptOpen(token));
     }
 
+    /**
+     * 同じページの中の動きは、前のページと画素がつながる。
+     * 最短の移動で画素が全くつながらなければ、隣のページである。
+     */
+    private void acceptPageWalk(Bitmap earlier, int token) {
+        if (sectionSteps >= stepBudget) {
+            earlier.recycle();
+            abandonSection(token);
+            return;
+        }
+        sectionSteps++;
+        boolean same = probeBmp != null && framesLink(probeBmp, earlier);
+        int min = dp(36);
+        boolean onePage = probeSpan <= min + dp(8);
+        if (same) {
+            extendHead(earlier);
+            if (probeBmp != null && probeBmp != earlier && probeBmp != sectionPrev
+                    && probeBmp != sectionStartBmp && probeBmp != sectionEndBmp && !probeBmp.isRecycled()) {
+                probeBmp.recycle();
+            }
+            probeBmp = earlier;
+            probeStayed = true;
+            int cap = Math.max(1, rangeScreenH) * 40 / 100;
+            probeSpan = Math.min(cap, Math.max(min, probeSpan + dp(12)));
+            scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
+            return;
+        }
+        if (!onePage) {
+            holdJump(earlier);
+            probeSpan = min;
+            scrollBy(openDown, probeSpan, () -> acceptOpen(token));
+            return;
+        }
+        if (pendingJump != null && framesLink(pendingJump, earlier)) {
+            if (pendingJump != earlier && !pendingJump.isRecycled()) pendingJump.recycle();
+            pendingJump = null;
+        }
+        if (onStartScreen(earlier)) {
+            earlier.recycle();
+            if (pendingJump != null) {
+                probeSpan = min;
+                scrollBy(openDown, probeSpan, () -> acceptOpen(token));
+                return;
+            }
+            chainClosed = true;
+            deliverPages(token);
+            return;
+        }
+        pageTowardStart.add(0, earlier.copy(Bitmap.Config.ARGB_8888, false));
+        if (probeBmp != null && probeBmp != earlier && probeBmp != sectionPrev
+                && probeBmp != sectionStartBmp && probeBmp != sectionEndBmp && !probeBmp.isRecycled()) {
+            probeBmp.recycle();
+        }
+        probeBmp = earlier;
+        probeStayed = false;
+        probeSpan = min;
+        scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
+    }
+
+    /** 同じページの続きだけを、今のページの画像に足す。新しい区間にはしない。 */
+    private void extendHead(Bitmap frame) {
+        if (pageTowardStart.isEmpty() || frame == null) return;
+        Bitmap head = pageTowardStart.get(0);
+        if (head == null || head.isRecycled() || !framesLink(head, frame)) return;
+        Bitmap copy = head.copy(Bitmap.Config.ARGB_8888, false);
+        Bitmap extra = frame.copy(Bitmap.Config.ARGB_8888, false);
+        Bitmap grown = extendShot(copy, extra);
+        if (grown != null && grown != head) {
+            if (head != sectionStartBmp && head != sectionEndBmp && head != sectionPrev && !head.isRecycled()) {
+                head.recycle();
+            }
+            pageTowardStart.set(0, grown);
+        } else if (copy != null && copy != head && !copy.isRecycled()) {
+            copy.recycle();
+        }
+    }
+
+    /** 開始の画面から、あいだのページを順に、終了の画面まで積む。 */
+    private void deliverPages(int token) {
+        if (!chainClosed || pendingJump != null) {
+            abandonSection(token);
+            return;
+        }
+        sectionStrips.clear();
+        boolean endBelow = captureStep < 0;
+        if (sectionStartBmp != null) {
+            int h = sectionStartBmp.getHeight();
+            int tap = rangeScreenH <= 0 ? rangeStartY : rangeStartY * h / Math.max(1, rangeScreenH);
+            tap = Math.max(1, Math.min(tap, h));
+            if (endBelow) sectionStrips.add(SectionPages.crop(sectionStartBmp, tap, h));
+            else if (tap > 1) sectionStrips.add(SectionPages.crop(sectionStartBmp, 0, tap));
+        }
+        for (int i = 0; i < pageTowardStart.size(); i++) {
+            Bitmap page = pageTowardStart.get(i);
+            if (page == null || page.isRecycled()) continue;
+            if (i == 0 && sectionStartBmp != null && framesLink(sectionStartBmp, page)) continue;
+            boolean last = i == pageTowardStart.size() - 1;
+            if (!last) {
+                sectionStrips.add(page.copy(Bitmap.Config.ARGB_8888, false));
+                continue;
+            }
+            int h = page.getHeight();
+            int tap = rangeScreenH <= 0 ? rangeEndY : rangeEndY * h / Math.max(1, rangeScreenH);
+            tap = Math.max(1, Math.min(tap, h));
+            if (endBelow) sectionStrips.add(SectionPages.crop(page, 0, tap));
+            else sectionStrips.add(SectionPages.crop(page, tap, h));
+        }
+        deliverSectionImage(token, false);
+    }
+
+    private void clearPageWalk() {
+        for (Bitmap page : pageTowardStart) {
+            if (page != null && page != sectionStartBmp && page != sectionEndBmp
+                    && page != sectionPrev && !page.isRecycled()) {
+                page.recycle();
+            }
+        }
+        pageTowardStart.clear();
+    }
+
     private void acceptOpen(int token) {
         if (token != sectionToken || !rangeMode || sectionPrev == null) return;
         Bitmap earlier = ProjectionService.copyHeld();
@@ -3870,6 +4029,10 @@ public class ClipService extends AccessibilityService
             stepFailures++;
             if (stepFailures >= 6) abandonSection(token);
             else stepOpen(token);
+            return;
+        }
+        if (pageWalk) {
+            acceptPageWalk(earlier, token);
             return;
         }
         if (blockShots != null) {
