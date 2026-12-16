@@ -158,7 +158,14 @@ public class ClipService extends AccessibilityService
     private int sectionPlanMax;
     private int[] plannedSections = new int[0];
     private int[] plannedHeights = new int[0];
+    private String[] planKeys = new String[0];
     private Bitmap[] blockShots;
+    private boolean[] blockSeenTop;
+    private boolean[] blockSeenBot;
+    private String startKey;
+    private String endKey;
+    private int startTapOff = -1;
+    private int endTapOff = -1;
     private int startBlock = -1;
     private int endBlock = -1;
     private int[] contentTops = new int[0];
@@ -1114,7 +1121,10 @@ public class ClipService extends AccessibilityService
         ContentSections.Mark mark = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
         contentPlanPage = mark.kind == SectionGrid.PAGE ? mark.current : -1;
         plannedHeights = new int[0];
+        planKeys = blocks.keys == null ? new String[0] : blocks.keys.clone();
         startBlock = -1;
+        startKey = null;
+        endKey = null;
         sectionPlanMin = mark.min;
         sectionPlanMax = mark.max;
         if (SectionGrid.indexed(mark.kind) && mark.max > mark.min) {
@@ -1180,7 +1190,7 @@ public class ClipService extends AccessibilityService
         int y = Math.round(rawY);
         if (rangePhase == RANGE_START) {
             rangeStartY = y;
-            startBlock = blockIndex(contentTops, contentBottoms, y);
+            rememberTapBlock(true, y);
             rememberScroll(true);
             // 開始は、このタップのときに見えている内容。開いたときの画面が残っていても取り替える。
             Bitmap held = ProjectionService.copyHeld();
@@ -1214,6 +1224,7 @@ public class ClipService extends AccessibilityService
             naturalScroll = false;
             naturalGen++;
             rangeEndY = y;
+            rememberTapBlock(false, y);
             rememberScroll(false);
             queuedScroll = false;
             if (marks != null) marks.setEnd(y);
@@ -2425,43 +2436,101 @@ public class ClipService extends AccessibilityService
 
     private void prepareBlockCapture() {
         blockShots = null;
-        endBlock = -1;
-        if (plannedHeights.length < 2 || startBlock < 0) return;
-        android.graphics.Rect bounds = screenBounds();
-        ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
-        int n = Math.min(map.tops.length, map.bottoms.length);
-        if (n != plannedHeights.length) return;
-        for (int i = 0; i < n; i++) {
-            if (Math.abs(map.bottoms[i] - map.tops[i] - plannedHeights[i]) > 24) return;
-        }
-        endBlock = blockIndex(map.tops, map.bottoms, rangeEndY);
-        if (endBlock < 0) return;
-        blockShots = new Bitmap[n];
+        blockSeenTop = null;
+        blockSeenBot = null;
+        startBlock = keyIndex(startKey);
+        endBlock = keyIndex(endKey);
+        if (planKeys.length < 1 || startBlock < 0 || endBlock < 0) return;
+        blockShots = new Bitmap[planKeys.length];
+        blockSeenTop = new boolean[planKeys.length];
+        blockSeenBot = new boolean[planKeys.length];
     }
 
-    /** 今見えている塊を、選択前に数えた同じ高さの区間へ一度だけ入れる。 */
+    /** 文言が同じ塊を、今見えている範囲だけ足す。画面より高くても、見える分からつなぐ。 */
     private void filePlannedBlocks(Bitmap frame) {
         if (blockShots == null || frame == null) return;
         android.graphics.Rect bounds = screenBounds();
         ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
-        int n = Math.min(map.tops.length, Math.min(map.bottoms.length, blockShots.length));
-        if (n != blockShots.length) return;
+        int n = Math.min(map.tops.length, Math.min(map.bottoms.length, map.keys.length));
         int fh = frame.getHeight();
         int screen = Math.max(1, rangeScreenH);
         int lo = Math.min(startBlock, endBlock);
         int hi = Math.max(startBlock, endBlock);
-        for (int i = lo; i <= hi && i < n; i++) {
-            if (blockShots[i] != null) continue;
+        boolean endBelow = endBlock >= startBlock;
+        for (int i = 0; i < n; i++) {
+            int slot = keyIndex(map.keys[i]);
+            if (slot < lo || slot > hi) continue;
             int top = map.tops[i];
             int bot = map.bottoms[i];
-            if (Math.abs(bot - top - plannedHeights[i]) > 24) continue;
-            if (top < 0 || bot > screen || bot - top < 8) continue;
-            int y0 = top * fh / screen;
-            int y1 = bot * fh / screen;
+            int visTop = Math.max(0, top);
+            int visBot = Math.min(screen, bot);
+            visTop = clipTapTop(slot, top, visTop, endBelow);
+            visBot = clipTapBot(slot, top, visBot, endBelow);
+            if (visBot - visTop < 8) continue;
+            int y0 = visTop * fh / screen;
+            int y1 = visBot * fh / screen;
             y0 = Math.max(0, Math.min(y0, fh - 1));
             y1 = Math.max(y0 + 1, Math.min(y1, fh));
-            blockShots[i] = SectionPages.crop(frame, y0, y1);
+            Bitmap crop = SectionPages.crop(frame, y0, y1);
+            if (blockShots[slot] == null) {
+                blockShots[slot] = crop;
+            } else {
+                blockShots[slot] = extendShot(blockShots[slot], crop);
+            }
+            if (top >= 0) blockSeenTop[slot] = true;
+            if (bot <= screen) blockSeenBot[slot] = true;
         }
+    }
+
+    /** 開始タップより上と、終了タップより下を、塊の中から外す。 */
+    private int clipTapTop(int slot, int blockTop, int visTop, boolean endBelow) {
+        if (slot == startBlock && !endBelow && startTapOff >= 0) return visTop;
+        if (slot == endBlock && endBelow && endTapOff >= 0) return visTop;
+        if (slot == startBlock && endBelow && startTapOff >= 0) {
+            return Math.max(visTop, blockTop + startTapOff);
+        }
+        if (slot == endBlock && !endBelow && endTapOff >= 0) {
+            return Math.max(visTop, blockTop + endTapOff);
+        }
+        return visTop;
+    }
+
+    private int clipTapBot(int slot, int blockTop, int visBot, boolean endBelow) {
+        if (slot == startBlock && endBelow) return visBot;
+        if (slot == endBlock && !endBelow) return visBot;
+        if (slot == startBlock && !endBelow && startTapOff >= 0) {
+            return Math.min(visBot, blockTop + startTapOff);
+        }
+        if (slot == endBlock && endBelow && endTapOff >= 0) {
+            return Math.min(visBot, blockTop + endTapOff);
+        }
+        return visBot;
+    }
+
+    /** 重なりが測れたときだけ、高い塊の続きを足す。測れなければ、今の分は足さない。 */
+    private Bitmap extendShot(Bitmap prev, Bitmap next) {
+        if (prev == null) return next;
+        if (next == null) return prev;
+        int below = SectionPages.sharedEdge(prev, next, true);
+        if (below > 0 && below < next.getHeight()) {
+            Bitmap extra = SectionPages.crop(next, below, next.getHeight());
+            next.recycle();
+            Bitmap merged = SectionPages.stack(java.util.Arrays.asList(prev, extra));
+            if (extra != merged && !extra.isRecycled()) extra.recycle();
+            if (prev != merged && !prev.isRecycled()) prev.recycle();
+            return merged == null ? prev : merged;
+        }
+        int above = SectionPages.sharedEdge(next, prev, true);
+        if (above > 0 && above < next.getHeight()) {
+            Bitmap extra = SectionPages.crop(next, 0, next.getHeight() - above);
+            next.recycle();
+            Bitmap merged = SectionPages.stack(java.util.Arrays.asList(extra, prev));
+            if (extra != merged && !extra.isRecycled()) extra.recycle();
+            if (prev != merged && !prev.isRecycled()) prev.recycle();
+            return merged == null ? prev : merged;
+        }
+        next.recycle();
+        return prev;
     }
 
     private boolean blockRangeFilled() {
@@ -2469,20 +2538,62 @@ public class ClipService extends AccessibilityService
         int lo = Math.min(startBlock, endBlock);
         int hi = Math.max(startBlock, endBlock);
         if (hi >= blockShots.length) return false;
+        int screen = Math.max(1, rangeScreenH);
         for (int i = lo; i <= hi; i++) {
             if (blockShots[i] == null) return false;
+            if (i == startBlock) {
+                boolean needTop = endBlock >= startBlock;
+                if (needTop ? !blockSeenTop[i] : !blockSeenBot[i]) return false;
+                continue;
+            }
+            if (i == endBlock) {
+                boolean needBot = endBlock >= startBlock;
+                if (needBot ? !blockSeenBot[i] : !blockSeenTop[i]) return false;
+                continue;
+            }
+            if (!blockSeenTop[i] || !blockSeenBot[i]) return false;
         }
         return true;
     }
 
     private void deliverBlockRange(int token) {
-        int lo = Math.min(startBlock, endBlock);
-        int hi = Math.max(startBlock, endBlock);
+        int step = endBlock >= startBlock ? 1 : -1;
         sectionStrips.clear();
-        for (int i = lo; i <= hi; i++) sectionStrips.add(blockShots[i]);
+        for (int i = startBlock; i != endBlock + step; i += step) {
+            if (blockShots[i] != null) sectionStrips.add(blockShots[i]);
+        }
         blockShots = null;
         coverDown = true;
         deliverSectionImage(token, false);
+    }
+
+    private void rememberTapBlock(boolean start, int y) {
+        android.graphics.Rect bounds = screenBounds();
+        ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
+        int index = blockIndex(map.tops, map.bottoms, y);
+        String key = null;
+        int off = -1;
+        if (index >= 0 && map.keys != null && index < map.keys.length) {
+            key = map.keys[index];
+            off = y - map.tops[index];
+        }
+        if (start) {
+            startKey = key;
+            startTapOff = off;
+            startBlock = keyIndex(key);
+        } else {
+            endKey = key;
+            endTapOff = off;
+            endBlock = keyIndex(key);
+        }
+    }
+
+    private int keyIndex(String key) {
+        if (key == null || planKeys == null) return -1;
+        for (int i = 0; i < planKeys.length; i++) {
+            if (key.equals(planKeys[i])) return i;
+        }
+        return -1;
     }
 
     private static int blockIndex(int[] tops, int[] bots, int y) {

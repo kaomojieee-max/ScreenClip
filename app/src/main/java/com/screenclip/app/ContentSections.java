@@ -10,12 +10,15 @@ final class ContentSections {
         final int scrollPages;
         final int[] tops;
         final int[] bottoms;
+        /** スクロールしても同じ塊だと分かる文言。空なら追えない。 */
+        final String[] keys;
 
-        Map(int blocks, int scrollPages, int[] tops, int[] bottoms) {
+        Map(int blocks, int scrollPages, int[] tops, int[] bottoms, String[] keys) {
             this.blocks = blocks;
             this.scrollPages = scrollPages;
             this.tops = tops;
             this.bottoms = bottoms;
+            this.keys = keys == null ? new String[0] : keys;
         }
     }
 
@@ -23,21 +26,23 @@ final class ContentSections {
     }
 
     static Map read(AccessibilityNodeInfo root, int screenW, int screenH) {
-        if (root == null || screenH <= 0) return new Map(0, 0, new int[0], new int[0]);
+        if (root == null || screenH <= 0) return new Map(0, 0, new int[0], new int[0], new String[0]);
         int[] budget = new int[]{120};
         AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
         int pages = 0;
         int[] tops = new int[0];
         int[] bottoms = new int[0];
+        String[] keys = new String[0];
         if (scroll != null) {
             pages = pagesOf(scroll, screenH);
-            int[][] blocks = collectBlocks(scroll, screenW, screenH);
-            tops = blocks[0];
-            bottoms = blocks[1];
+            Blocks blocks = collectBlocks(scroll, screenW, screenH);
+            tops = blocks.tops;
+            bottoms = blocks.bottoms;
+            keys = blocks.keys;
             if (scroll != root) scroll.recycle();
         }
         root.recycle();
-        return new Map(tops.length, pages, tops, bottoms);
+        return new Map(tops.length, pages, tops, bottoms, keys);
     }
 
     static final class Mark {
@@ -155,10 +160,23 @@ final class ContentSections {
         return SectionGrid.sectionCount(kind, Math.round(info.getMin()), Math.round(info.getMax()), screenH);
     }
 
-    private static int[][] collectBlocks(AccessibilityNodeInfo scroll, int screenW, int screenH) {
+    private static final class Blocks {
+        final int[] tops;
+        final int[] bottoms;
+        final String[] keys;
+
+        Blocks(int[] tops, int[] bottoms, String[] keys) {
+            this.tops = tops;
+            this.bottoms = bottoms;
+            this.keys = keys;
+        }
+    }
+
+    private static Blocks collectBlocks(AccessibilityNodeInfo scroll, int screenW, int screenH) {
         int count = Math.min(scroll.getChildCount(), 48);
         int[] tops = new int[count];
         int[] bottoms = new int[count];
+        String[] keys = new String[count];
         int n = 0;
         int lastBottom = -100000;
         for (int i = 0; i < count; i++) {
@@ -166,6 +184,7 @@ final class ContentSections {
             if (child == null) continue;
             Rect rect = new Rect();
             child.getBoundsInScreen(rect);
+            String key = blockKey(child);
             child.recycle();
             if (rect.height() < 32 || rect.width() < Math.max(1, screenW) / 5) continue;
             if (rect.bottom < -screenH * 20 || rect.top > screenH * 20) continue;
@@ -178,13 +197,43 @@ final class ContentSections {
             }
             tops[n] = top;
             bottoms[n] = bottom;
+            keys[n] = key;
             n++;
             lastBottom = bottom;
         }
         int[] outTop = new int[n];
         int[] outBot = new int[n];
+        String[] outKey = new String[n];
         System.arraycopy(tops, 0, outTop, 0, n);
         System.arraycopy(bottoms, 0, outBot, 0, n);
-        return new int[][]{outTop, outBot};
+        System.arraycopy(keys, 0, outKey, 0, n);
+        return new Blocks(outTop, outBot, outKey);
+    }
+
+    /** 子の並びが変わっても、同じ文言なら同じ区間。 */
+    private static String blockKey(AccessibilityNodeInfo node) {
+        CharSequence text = node.getText();
+        if (text == null || text.length() == 0) text = node.getContentDescription();
+        if (text == null || text.length() == 0) {
+            StringBuilder joined = new StringBuilder();
+            int n = Math.min(node.getChildCount(), 6);
+            for (int i = 0; i < n; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) continue;
+                CharSequence part = child.getText();
+                if (part == null || part.length() == 0) part = child.getContentDescription();
+                child.recycle();
+                if (part == null || part.length() == 0) continue;
+                if (joined.length() > 0) joined.append('\n');
+                joined.append(part);
+                if (joined.length() > 80) break;
+            }
+            text = joined;
+        }
+        if (text == null) return null;
+        String key = text.toString().trim();
+        if (key.length() == 0) return null;
+        if (key.length() > 120) key = key.substring(0, 120);
+        return key;
     }
 }
