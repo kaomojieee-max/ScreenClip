@@ -105,7 +105,18 @@ public class ClipService extends AccessibilityService
     private boolean rangeShotBusy;
     private boolean wantEndShot;
     private boolean wantScrollFrame;
+    private boolean revealEndAfterShot;
+    private boolean queuedScroll;
+    private float queuedX0;
+    private float queuedY0;
+    private float queuedX1;
+    private float queuedY1;
+    private long queuedDur;
+    private int concealToken;
+    private int previewToken;
     private int shotTries;
+    private static final long MARK_PREVIEW_MS = 700;
+    private static final long START_SEEN_MS = 450;
     private long lastRangeShot;
     private RangeMarksView marks;
     private boolean markAttached;
@@ -787,6 +798,10 @@ public class ClipService extends AccessibilityService
         wantEndShot = false;
         wantScrollFrame = false;
         rangeShotBusy = false;
+        revealEndAfterShot = false;
+        queuedScroll = false;
+        previewToken++;
+        concealToken++;
         rangeStartY = -1;
         rangeEndY = -1;
         rangeScreenH = Math.max(1, screenBounds().height());
@@ -805,15 +820,36 @@ public class ClipService extends AccessibilityService
             if (marks != null) marks.setStart(y);
             setRangePhase(RANGE_END);
             toast(getString(R.string.toast_range_tap_end));
-            captureRangeFrame(false);
+            final int token = ++previewToken;
+            main.postDelayed(() -> {
+                if (token != previewToken || !rangeMode || rangeEndY >= 0) return;
+                captureRangeFrame(false);
+            }, START_SEEN_MS);
             return;
         }
         if (rangePhase == RANGE_END) {
             rangeEndY = y;
+            queuedScroll = false;
             if (marks != null) marks.setEnd(y);
+            if (rangeShotBusy) {
+                // シャッター前ならその撮影を取りやめ、戻ってから線と帯を見せる。
+                concealToken++;
+                revealEndAfterShot = true;
+                return;
+            }
+            revealVisuals();
+            scheduleEndPreview();
+        }
+    }
+
+    /** 開始と終了の線と帯を見せてから、そのあとで隠して撮る。 */
+    private void scheduleEndPreview() {
+        final int token = ++previewToken;
+        main.postDelayed(() -> {
+            if (token != previewToken || !rangeMode || stitching || rangeEndY < 0) return;
             wantEndShot = true;
             pumpRangeShots();
-        }
+        }, MARK_PREVIEW_MS);
     }
 
     private void pumpRangeShots() {
@@ -926,7 +962,8 @@ public class ClipService extends AccessibilityService
     }
 
     /**
-     * 線とボタンを窓から外してから撮る。required の失敗では終了せず、もう一度終了位置をタップできる。
+     * 線とボタンの描画だけ消して撮る。窓は残し、タップは受け続ける。
+     * required の失敗では終了せず、もう一度終了位置をタップできる。
      */
     private void captureRangeFrame(boolean required) {
         if (!rangeMode || stitching) return;
@@ -938,10 +975,37 @@ public class ClipService extends AccessibilityService
         rangeShotBusy = true;
         shotTries = 0;
         lastRangeShot = SystemClock.uptimeMillis();
-        setButtonShown(false);
-        detachMarkLayer();
+        final int token = ++concealToken;
         final int gen = rangeGen;
-        main.postDelayed(() -> takeRangeShot(required, gen), HIDE_DELAY_MS);
+        concealVisuals();
+        main.postDelayed(() -> {
+            if (token != concealToken || gen != rangeGen || !rangeMode) {
+                rangeShotBusy = false;
+                if (rangeMode) revealVisuals();
+                if (revealEndAfterShot) {
+                    revealEndAfterShot = false;
+                    scheduleEndPreview();
+                } else {
+                    pumpRangeShots();
+                }
+                return;
+            }
+            takeRangeShot(required, gen);
+        }, HIDE_DELAY_MS);
+    }
+
+    /** 線・ラベル・ボタンを消す。タッチ用の窓は外さない。 */
+    private void concealVisuals() {
+        if (marks != null) marks.setVisibility(View.INVISIBLE);
+        if (markLabel != null) markLabel.setVisibility(View.INVISIBLE);
+        setButtonShown(false);
+    }
+
+    private void revealVisuals() {
+        if (!rangeMode) return;
+        if (marks != null) marks.setVisibility(View.VISIBLE);
+        if (markLabel != null) markLabel.setVisibility(View.VISIBLE);
+        setButtonShown(true);
     }
 
     private void takeRangeShot(boolean required, int gen) {
@@ -982,7 +1046,7 @@ public class ClipService extends AccessibilityService
                 saved.delete();
             return;
         }
-        if (saved == null && required && rangeMode
+        if (saved == null && required && rangeMode && !revealEndAfterShot
                 && (errorCode == 0 || errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT)
                 && shotTries < 4) {
             shotTries++;
@@ -993,20 +1057,37 @@ public class ClipService extends AccessibilityService
         if (saved != null && rangeMode) rangeFrames.add(saved);
         else if (saved != null) //noinspection ResultOfMethodCallIgnored
             saved.delete();
+        if (queuedScroll) {
+            queuedScroll = false;
+            revealEndAfterShot = false;
+            previewToken++;
+            rangeEndY = -1;
+            if (marks != null) marks.clearEnd();
+            revealVisuals();
+            replayScroll(queuedX0, queuedY0, queuedX1, queuedY1, queuedDur);
+            return;
+        }
+        if (revealEndAfterShot) {
+            revealEndAfterShot = false;
+            revealVisuals();
+            scheduleEndPreview();
+            return;
+        }
         if (required) {
             if (saved != null) {
                 finishRange();
                 return;
             }
             toast(getString(R.string.toast_range_shot_fail, errorCode));
-            setButtonShown(true);
-            attachMarkLayer();
+            revealVisuals();
             wantEndShot = false;
             return;
         }
-        if (rangeMode) {
-            setButtonShown(true);
-            attachMarkLayer();
+        if (rangeMode) revealVisuals();
+        if (revealEndAfterShot || rangeEndY >= 0) {
+            revealEndAfterShot = false;
+            scheduleEndPreview();
+            return;
         }
         pumpRangeShots();
     }
@@ -1154,6 +1235,10 @@ public class ClipService extends AccessibilityService
         rangePhase = RANGE_OFF;
         wantEndShot = false;
         wantScrollFrame = false;
+        revealEndAfterShot = false;
+        queuedScroll = false;
+        previewToken++;
+        concealToken++;
         rangeGen++;
         if (send && was) {
             finishRange();
@@ -1203,7 +1288,22 @@ public class ClipService extends AccessibilityService
 
     /** 指を動かした操作は位置の確定にしない。窓を外してから同じ動きをページへ渡す。 */
     private void replayScroll(float x0, float y0, float x1, float y1, long durationMs) {
-        if (rangeShotBusy) return;
+        if (rangeShotBusy) {
+            queuedScroll = true;
+            queuedX0 = x0;
+            queuedY0 = y0;
+            queuedX1 = x1;
+            queuedY1 = y1;
+            queuedDur = durationMs;
+            return;
+        }
+        if (rangeEndY >= 0) {
+            previewToken++;
+            rangeEndY = -1;
+            wantEndShot = false;
+            if (marks != null) marks.clearEnd();
+            toast(getString(R.string.toast_range_tap_end));
+        }
         detachMarkLayer();
         Path path = new Path();
         path.moveTo(x0, y0);

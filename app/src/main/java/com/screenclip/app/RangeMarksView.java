@@ -5,7 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.view.View;
 
-/** 開始と終了の位置を画面上に線で示す。撮影の直前に窓ごと外す。 */
+/** 開始と終了の位置を画面上に線で示す。撮影の直前は描画だけ消し、窓は残す。 */
 final class RangeMarksView extends View {
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -34,6 +34,11 @@ final class RangeMarksView extends View {
 
     void setEnd(int screenY) {
         endY = screenY;
+        invalidate();
+    }
+
+    void clearEnd() {
+        endY = -1;
         invalidate();
     }
 
