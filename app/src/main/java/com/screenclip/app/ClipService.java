@@ -1535,7 +1535,7 @@ public class ClipService extends AccessibilityService
         if (moved) {
             rangeScrolled = true;
             lastScrollMotion = now;
-            if (marks != null) marks.setStartAbove(true);
+            if (marks != null) marks.hideStartMarker();
             if (!capturingScroll) {
                 concealVisuals();
                 ProjectionService.setAcceptFrames(false);
@@ -1550,10 +1550,7 @@ public class ClipService extends AccessibilityService
             ProjectionService.setAcceptFrames(false);
             capturingScroll = false;
             setButtonShown(true);
-            if (marks != null) {
-                marks.setAlpha(1f);
-                marks.setStartAbove(true);
-            }
+            if (marks != null) marks.setAlpha(1f);
             if (markLabel != null) markLabel.setAlpha(1f);
         }
         main.postDelayed(() -> pumpFingerScroll(gen), 80);
@@ -1568,7 +1565,7 @@ public class ClipService extends AccessibilityService
         ProjectionService.setAcceptFrames(false);
         setMarkTouchable(true);
         revealVisuals();
-        if (rangeScrolled && marks != null) marks.setStartAbove(true);
+        if (rangeScrolled && marks != null) marks.hideStartMarker();
         if (markLabel != null) markLabel.setText(R.string.toast_range_arm_end);
         toast(getString(R.string.toast_range_arm_end));
     }
