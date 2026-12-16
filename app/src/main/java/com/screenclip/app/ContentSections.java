@@ -12,13 +12,19 @@ final class ContentSections {
         final int[] bottoms;
         /** スクロールしても同じ塊だと分かる文言。空なら追えない。 */
         final String[] keys;
+        /** 一覧が教える行番号。無ければ -1。見える順の番号ではない。 */
+        final int[] rows;
+        /** 一覧全体の行数。未知なら -1。 */
+        final int rowCount;
 
-        Map(int blocks, int scrollPages, int[] tops, int[] bottoms, String[] keys) {
+        Map(int blocks, int scrollPages, int[] tops, int[] bottoms, String[] keys, int[] rows, int rowCount) {
             this.blocks = blocks;
             this.scrollPages = scrollPages;
             this.tops = tops;
             this.bottoms = bottoms;
             this.keys = keys == null ? new String[0] : keys;
+            this.rows = rows == null ? new int[0] : rows;
+            this.rowCount = rowCount;
         }
     }
 
@@ -26,23 +32,32 @@ final class ContentSections {
     }
 
     static Map read(AccessibilityNodeInfo root, int screenW, int screenH) {
-        if (root == null || screenH <= 0) return new Map(0, 0, new int[0], new int[0], new String[0]);
+        if (root == null || screenH <= 0) {
+            return new Map(0, 0, new int[0], new int[0], new String[0], new int[0], -1);
+        }
         int[] budget = new int[]{120};
         AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
         int pages = 0;
         int[] tops = new int[0];
         int[] bottoms = new int[0];
         String[] keys = new String[0];
+        int[] rows = new int[0];
+        int rowCount = -1;
         if (scroll != null) {
             pages = pagesOf(scroll, screenH);
+            AccessibilityNodeInfo.CollectionInfo columns = scroll.getCollectionInfo();
+            if (columns != null && columns.getRowCount() > 1 && columns.getRowCount() <= 500) {
+                rowCount = columns.getRowCount();
+            }
             Blocks blocks = collectBlocks(scroll, screenW, screenH);
             tops = blocks.tops;
             bottoms = blocks.bottoms;
             keys = blocks.keys;
+            rows = blocks.rows;
             if (scroll != root) scroll.recycle();
         }
         root.recycle();
-        return new Map(tops.length, pages, tops, bottoms, keys);
+        return new Map(tops.length, pages, tops, bottoms, keys, rows, rowCount);
     }
 
     static final class Mark {
@@ -164,11 +179,13 @@ final class ContentSections {
         final int[] tops;
         final int[] bottoms;
         final String[] keys;
+        final int[] rows;
 
-        Blocks(int[] tops, int[] bottoms, String[] keys) {
+        Blocks(int[] tops, int[] bottoms, String[] keys, int[] rows) {
             this.tops = tops;
             this.bottoms = bottoms;
             this.keys = keys;
+            this.rows = rows == null ? new int[0] : rows;
         }
     }
 
@@ -177,6 +194,7 @@ final class ContentSections {
         int[] tops = new int[count];
         int[] bottoms = new int[count];
         String[] keys = new String[count];
+        int[] rows = new int[count];
         int n = 0;
         int lastBottom = -100000;
         for (int i = 0; i < count; i++) {
@@ -185,6 +203,7 @@ final class ContentSections {
             Rect rect = new Rect();
             child.getBoundsInScreen(rect);
             String key = blockKey(child);
+            int row = rowIndex(child);
             child.recycle();
             if (rect.height() < 32 || rect.width() < Math.max(1, screenW) / 5) continue;
             if (rect.bottom < -screenH * 20 || rect.top > screenH * 20) continue;
@@ -198,16 +217,28 @@ final class ContentSections {
             tops[n] = top;
             bottoms[n] = bottom;
             keys[n] = key;
+            rows[n] = row;
             n++;
             lastBottom = bottom;
         }
         int[] outTop = new int[n];
         int[] outBot = new int[n];
         String[] outKey = new String[n];
+        int[] outRow = new int[n];
         System.arraycopy(tops, 0, outTop, 0, n);
         System.arraycopy(bottoms, 0, outBot, 0, n);
         System.arraycopy(keys, 0, outKey, 0, n);
-        return new Blocks(outTop, outBot, outKey);
+        System.arraycopy(rows, 0, outRow, 0, n);
+        return new Blocks(outTop, outBot, outKey, outRow);
+    }
+
+    /** 文書の行番号。見える順の 0 始まりにはしない。無ければ -1。 */
+    private static int rowIndex(AccessibilityNodeInfo node) {
+        if (node == null) return -1;
+        AccessibilityNodeInfo.CollectionItemInfo info = node.getCollectionItemInfo();
+        if (info == null) return -1;
+        int row = info.getRowIndex();
+        return row >= 0 ? row : -1;
     }
 
     /** 子の並びが変わっても、同じ文言なら同じ区間。 */

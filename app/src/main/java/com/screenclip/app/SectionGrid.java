@@ -427,4 +427,40 @@ final class SectionGrid {
         }
         return new int[]{w, h};
     }
+
+    /**
+     * 並びの高さが揃っているときの、その一段の高さ。
+     * 高さが揃っていなければ 0。1つだけなら、その塊の高さ。
+     */
+    static int uniformPitch(int[] tops, int[] bots, int n) {
+        if (tops == null || bots == null || n < 1) return 0;
+        int limit = Math.min(n, Math.min(tops.length, bots.length));
+        if (limit < 1) return 0;
+        if (limit == 1) {
+            int height = bots[0] - tops[0];
+            return height >= 32 ? height : 0;
+        }
+        int gap = tops[1] - tops[0];
+        if (gap < 16) return 0;
+        int slack = Math.max(24, gap / 5);
+        for (int i = 0; i < limit - 1; i++) {
+            int step = tops[i + 1] - tops[i];
+            if (step < 16 || Math.abs(step - gap) > slack) return 0;
+        }
+        int heightSlack = Math.max(48, gap / 3);
+        for (int i = 0; i < limit; i++) {
+            int height = bots[i] - tops[i];
+            if (height < 32 || Math.abs(height - gap) > heightSlack) return 0;
+        }
+        return gap;
+    }
+
+    /**
+     * 開始の先頭の塊から、指が travel だけ動いたあとの、今の塊の番号。
+     * 画面の上の位置が同じでも、距離のぶんだけ後の区間になる。
+     */
+    static int uniformSlot(int anchorSlot, int anchorTop, int pitch, int travel, int blockTop) {
+        if (pitch < 1 || anchorSlot < 0) return -1;
+        return anchorSlot + (int) Math.round((blockTop - anchorTop + (double) travel) / (double) pitch);
+    }
 }

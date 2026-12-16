@@ -104,6 +104,18 @@ public class SectionGridTest {
         int docEnd = SectionGrid.point(SectionGrid.PIXEL, 400, 80, 1000);
         expect(docEnd == 480, "pixel end row");
         expect(SectionGrid.point(SectionGrid.PAGE, 2, 80, 1000) < 0, "page tap is not a document pixel");
+        expect(SectionGrid.uniformPitch(new int[]{0}, new int[]{2000}, 1) == 2000,
+                "one tall block is one section");
+        expect(SectionGrid.uniformPitch(new int[]{0, 2000}, new int[]{2000, 4000}, 2) == 2000,
+                "equal page heights share one pitch");
+        expect(SectionGrid.uniformPitch(new int[]{0, 200}, new int[]{180, 900}, 2) == 0,
+                "unequal blocks are not one pitch");
+        int page = SectionGrid.uniformSlot(0, 0, 2000, 40000, 0);
+        expect(page == 20, "twenty equal pages after the start stay in order");
+        int partial = SectionGrid.uniformSlot(0, 0, 2000, 5000, -1000);
+        expect(partial == 2, "a half-shown page keeps its own index");
+        int later = SectionGrid.uniformSlot(10, 100, 2000, 12000, 100);
+        expect(later == 16, "the end page is counted from the start page");
         System.out.println("SectionGridTest ok");
     }
 
