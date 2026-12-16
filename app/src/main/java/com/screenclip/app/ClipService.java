@@ -160,8 +160,6 @@ public class ClipService extends AccessibilityService
     private int[] contentTops = new int[0];
     private int[] contentBottoms = new int[0];
     private int contentPlanPage = -1;
-    private int[] heldTops = new int[0];
-    private int[] heldBots = new int[0];
     private int pageStep;
     private int pageHeld = -1;
     /** sectionPrev の、この行から下はもう画像に入っている。画面の高さなら、まだ1行も入っていない。 */
@@ -182,10 +180,8 @@ public class ClipService extends AccessibilityService
     private boolean heldTorn;
     /** 今のページの中で、測って足した移動の回数。 */
     private int heldMoves;
-    /** このページに入ったとき、隣のページとの境から始まっている。 */
+    /** このページに入ったとき、測った境から始まっている。 */
     private boolean heldFromBottom;
-    /** 最初の分が、ページ全体ではなく届いた端の切れ端だけである。 */
-    private boolean heldPartial;
     private int routePos;
     private int scrollAtStart = -1;
     private int scrollAtEnd = -1;
@@ -1100,7 +1096,7 @@ public class ClipService extends AccessibilityService
      * 選択の前に、文書を区間に分ける。スクロールはしない。
      * ページ番号がある文書は、1ページを1区間にする。
      * 画素の位置がある文書は、読めた先頭から末尾までを画面の高さで区切る。
-     * 見えている子しか無い一覧は、項目の数を1項目1区間にする。子の配置は文書の位置にしない。
+     * 今の項目番号が読める一覧は、1項目を1区間にする。番号が無いときは0番にしない。
      */
     private String sectionReadyMessage() {
         android.graphics.Rect bounds = screenBounds();
@@ -1974,7 +1970,6 @@ public class ClipService extends AccessibilityService
         }
         scrollKind = startKind;
         heldFromBottom = true;
-        heldPartial = false;
         pageRoute = pages;
         routeCaptured = new boolean[pages.length];
         pageShots = new Bitmap[pages.length];
@@ -2008,7 +2003,6 @@ public class ClipService extends AccessibilityService
             return;
         }
         sectionSteps++;
-        rememberHeldContent();
         scrollBy(pageStep > 0, gestureSpan, () -> acceptPage(token));
     }
 
@@ -2068,17 +2062,10 @@ public class ClipService extends AccessibilityService
                 stepPage(token);
                 return;
             }
-            if (joint.apart && Math.abs(index - pageHeld) == 1 && shortPageStep()) {
-                keepPageRemainder(token, earlier, index);
-                return;
-            }
         } else if (!edge.matched) {
             StitchMath.Edge joint = SectionPages.junction(sectionPrev, earlier);
             if (joint.matched && joint.dy > 4 && joint.dy < h) edge = joint;
-            else if (joint.apart && Math.abs(index - pageHeld) == 1 && shortPageStep()) {
-                keepPageRemainder(token, earlier, index);
-                return;
-            } else if (!joint.matched) {
+            else if (!joint.matched) {
                 StitchMath.Edge rows = SectionPages.exclusive(sectionPrev, earlier);
                 if (rows.matched && rows.dy > 4 && rows.dy < h) edge = rows;
             }
@@ -2098,11 +2085,9 @@ public class ClipService extends AccessibilityService
             stepPage(token);
             return;
         }
-        if (Math.abs(index - pageHeld) == 1 && !shortPageStep()) {
+        if (Math.abs(index - pageHeld) == 1) {
             earlier.recycle();
-            int tried = gestureSpan;
-            gestureSpan = Math.max(Math.max(dp(48), Math.max(1, rangeScreenH) / 5), tried * 2 / 3);
-            scrollBy(pageStep <= 0, tried, () -> stepPage(token));
+            scrollBy(pageStep <= 0, gestureSpan, () -> stepPage(token));
             return;
         }
         earlier.recycle();
@@ -2225,14 +2210,9 @@ public class ClipService extends AccessibilityService
         Bitmap shot = pageShots[slot];
         boolean shotOk = shot != null && !shot.isRecycled() && shot.getHeight() >= 1;
         boolean measured = pageMeasured != null && slot < pageMeasured.length && pageMeasured[slot];
-        boolean fromTop;
-        if (heldMoves > 0) {
-            fromTop = !heldTorn && leaveMeasured && measured;
-        } else {
-            // 短い移動で隣の番号へ出た1枚は、上端がこの画面の上端である。高いページは番号が変わらない。
-            fromTop = !heldTorn && !heldPartial && shortPageStep();
-        }
-        if (!shotOk || !fromTop) {
+        // 頼んだ移動量では判断しない。測った境で隣の区間まで届いたときだけ、上端まで届いたとする。
+        boolean fromTop = shotOk && !heldTorn && leaveMeasured && (heldMoves == 0 || measured);
+        if (!fromTop) {
             pageFull[slot] = false;
             return;
         }
@@ -2241,12 +2221,6 @@ public class ClipService extends AccessibilityService
             return;
         }
         pageFull[slot] = heldFromBottom;
-    }
-
-    /** 画面の5分の1以下。これより長い移動で番号だけが変わっても、上端まで届いたことにはしない。 */
-    private boolean shortPageStep() {
-        int limit = Math.max(dp(48), Math.max(1, rangeScreenH) / 5);
-        return gestureSpan <= limit;
     }
 
     /** ページを移す。測って離れたときだけ、そのページの上端に届いたとみなす。 */
@@ -2258,22 +2232,11 @@ public class ClipService extends AccessibilityService
         }
         markPageHeld();
         markLeaving(leaveMeasured);
-        int nextSlot = slotOfPage(index);
-        heldFromBottom = leaveMeasured || shortPageStep();
-        heldPartial = nextSlot >= 0 && pageShots != null && nextSlot < pageShots.length
-                && pageShots[nextSlot] != null;
+        heldFromBottom = leaveMeasured;
         heldTorn = false;
         heldMoves = 0;
         if (routePos > 0) routePos--;
         pageHeld = index;
-    }
-
-    private int slotOfPage(int page) {
-        if (pageRoute == null) return -1;
-        for (int i = 0; i < pageRoute.length; i++) {
-            if (pageRoute[i] == page) return i;
-        }
-        return -1;
     }
 
     /** 指定したページの分として、切った画像を上から下へ残す。 */
@@ -2328,66 +2291,6 @@ public class ClipService extends AccessibilityService
         Bitmap crop = SectionPages.crop(lower, top, bot);
         sectionStrips.add(crop);
         putPagePiece(page, crop, false, 1);
-    }
-
-    /** 離れたページの、まだ足していない残りを1回だけ残して次へ進む。 */
-    private void keepPageRemainder(int token, Bitmap earlier, int index) {
-        commitUnsaved(sectionPrev, pageLowerIsEnd, pageStep <= 0);
-        pageLowerIsEnd = false;
-        advanceHeld(index, false);
-        if (index == scrollAtStart && tryFinishAtStart(token, earlier, false)) {
-            if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
-            return;
-        }
-        holdPrev(earlier);
-        stepFailures = 0;
-        gestureSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 35 / 100);
-        stepPage(token);
-    }
-
-    /** まだ足していない行だけを残す。すでに足した下側は足さない。 */
-    private void commitUnsaved(Bitmap frame, boolean isEnd, boolean prepend) {
-        if (frame == null) return;
-        int h = frame.getHeight();
-        int[] window = contentWindowOn(h);
-        int top = window[0];
-        int bot = window[1];
-        if (isEnd) bot = Math.min(bot, Math.max(top + 1, frameEndY(h)));
-        int shared = SectionPages.sharedEdge(frame, edgeStrip(prepend), prepend);
-        if (prepend) bot = Math.min(bot, h - shared);
-        else top = Math.max(top, shared);
-        int[] rows = SectionGrid.unsavedRows(h, top, bot, savedFromRow);
-        if (rows == null) return;
-        Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
-        crop = withoutBelowTap(frame, crop, rows[0], rows[1]);
-        if (crop == null) return;
-        if (prepend) sectionStrips.add(0, crop);
-        else sectionStrips.add(crop);
-        putPagePiece(pageHeld, crop, prepend, 2);
-        savedFromRow = Math.min(savedFromRow, rows[0]);
-    }
-
-    private Bitmap edgeStrip(boolean prepend) {
-        if (sectionStrips.isEmpty()) return null;
-        return prepend ? sectionStrips.get(0) : sectionStrips.get(sectionStrips.size() - 1);
-    }
-
-    /** スクロールする前に、今見えている内容の上下を、その画面用に覚える。 */
-    private void rememberHeldContent() {
-        android.graphics.Rect bounds = screenBounds();
-        ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
-        heldTops = map.tops;
-        heldBots = map.bottoms;
-    }
-
-    private int[] contentWindowOn(int frameH) {
-        if (rangeScreenH <= 0 || heldTops.length == 0) return new int[]{0, frameH};
-        int[] scaledTop = new int[heldTops.length];
-        int[] scaledBot = new int[heldBots.length];
-        for (int i = 0; i < scaledTop.length; i++) scaledTop[i] = heldTops[i] * frameH / rangeScreenH;
-        for (int i = 0; i < scaledBot.length; i++) scaledBot[i] = heldBots[i] * frameH / rangeScreenH;
-        int[] window = SectionSpan.contentWindow(frameH, scaledTop, scaledBot);
-        return window == null ? new int[]{0, frameH} : window;
     }
 
     /** @return 終了画面を足し終えたとき true。終了タップが上の画面へ移ったときは false。 */
@@ -2665,7 +2568,6 @@ public class ClipService extends AccessibilityService
             return;
         }
         sectionSteps++;
-        rememberHeldContent();
         scrollBy(openDown, gestureSpan, () -> acceptOpen(token));
     }
 

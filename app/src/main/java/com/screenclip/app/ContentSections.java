@@ -72,13 +72,9 @@ final class ContentSections {
                 int kind = SectionGrid.kindFor(info.getType(), span, screenH, collection);
                 if (kind != SectionGrid.NONE) mark = new Mark(kind, current, min, max);
                 else {
-                    int[] items = itemSpan(info, scroll);
+                    int[] items = itemSpan(info);
                     if (items != null) mark = new Mark(SectionGrid.LIST, items[2], items[0], items[1]);
                 }
-            }
-            if (info == null && mark.kind == SectionGrid.NONE) {
-                int[] items = itemSpan(null, scroll);
-                if (items != null) mark = new Mark(SectionGrid.LIST, items[2], items[0], items[1]);
             }
             if (scroll != root) scroll.recycle();
         }
@@ -135,34 +131,18 @@ final class ContentSections {
     }
 
     /**
-     * 見えている子しか無い一覧でも、項目の数はスクロールせずに分かる。
-     * ページ番号にはしない。1項目を1区間にする。
+     * 項目番号が読める一覧は、1項目を1区間にする。ページ番号にはしない。
+     * 今の項目が読めないときは、0番に決めない。
      * @return {min, max, current}。取れなければ null。
      */
-    private static int[] itemSpan(AccessibilityNodeInfo.RangeInfo info, AccessibilityNodeInfo scroll) {
-        int min = 0;
-        int max = -1;
-        int current = 0;
-        boolean have = false;
-        if (info != null && info.getType() == SectionGrid.RANGE_INT) {
-            min = Math.round(info.getMin());
-            max = Math.round(info.getMax());
-            current = Math.round(info.getCurrent());
-            int span = max - min;
-            if (span >= 1 && span <= 500) have = true;
-        }
-        if (!have) {
-            AccessibilityNodeInfo.CollectionInfo collection = scroll.getCollectionInfo();
-            int rows = collection == null ? 0 : collection.getRowCount();
-            if (rows > 1 && rows <= 500) {
-                min = 0;
-                max = rows - 1;
-                current = info == null ? 0 : Math.round(info.getCurrent());
-                if (current < min || current > max) current = min;
-                have = true;
-            }
-        }
-        if (!have) return null;
+    private static int[] itemSpan(AccessibilityNodeInfo.RangeInfo info) {
+        if (info == null || info.getType() != SectionGrid.RANGE_INT) return null;
+        int min = Math.round(info.getMin());
+        int max = Math.round(info.getMax());
+        int current = Math.round(info.getCurrent());
+        int span = max - min;
+        if (span < 1 || span > 500) return null;
+        if (current < min || current > max) return null;
         return new int[]{min, max, current};
     }
 
