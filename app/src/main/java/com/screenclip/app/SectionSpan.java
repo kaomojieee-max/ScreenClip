@@ -40,6 +40,24 @@ final class SectionSpan {
         return new int[]{top, bot};
     }
 
+    /** 見えている内容の上端から下端。内容が無ければ画面全体。 */
+    static int[] contentWindow(int frameH, int[] tops, int[] bottoms) {
+        if (frameH <= 1) return null;
+        if (tops == null || bottoms == null || tops.length == 0) return new int[]{0, frameH};
+        int top = frameH;
+        int bot = 0;
+        int n = Math.min(tops.length, bottoms.length);
+        for (int i = 0; i < n; i++) {
+            int a = Math.max(0, Math.min(tops[i], frameH));
+            int b = Math.max(0, Math.min(bottoms[i], frameH));
+            if (b - a < 8) continue;
+            if (a < top) top = a;
+            if (b > bot) bot = b;
+        }
+        if (bot - top < 8) return new int[]{0, frameH};
+        return new int[]{top, bot};
+    }
+
     /** 下へ dy 行進んだとき、次の画面で新しく見えた行。使えない移動なら null。 */
     static int[] appendedRows(int frameH, int dy) {
         if (frameH <= 1 || dy <= 4 || dy >= frameH * 85 / 100) return null;

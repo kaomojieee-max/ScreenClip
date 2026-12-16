@@ -243,14 +243,13 @@ final class StitchMath {
         int x0 = w / 8;
         int x1 = Math.max(x0 + 1, w - w / 8);
         int step = Math.max(1, (x1 - x0) / 24);
-        int[] tops = {Math.max(4, h / 8), Math.max(4, h / 3)};
-        boolean anyContrast = false;
+        int checked = 0;
         boolean allAbsent = true;
-        for (int top : tops) {
+        for (int top = Math.max(4, h / 10); top + band < h - 4; top += Math.max(band, h / 10)) {
             if (top + band >= h - 1) continue;
             double spread = contrast(next, w, top, band, x0, x1, step);
             if (spread < 14) continue;
-            anyContrast = true;
+            checked++;
             double best = 1e9;
             double second = 1e9;
             int bestDy = 0;
@@ -274,7 +273,7 @@ final class StitchMath {
             }
             if (best < 28) allAbsent = false;
         }
-        if (anyContrast && allAbsent) return new Edge(0, false, true);
+        if (checked >= 4 && allAbsent) return new Edge(0, false, true);
         return new Edge(0, false, false);
     }
 

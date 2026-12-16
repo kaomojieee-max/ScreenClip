@@ -30,6 +30,8 @@ public class SectionSpanTest {
         int[] tallB = SectionSpan.joinedRows(1000, 400, true, 1000, false);
         expect(tallA != null && tallB != null
                 && (tallA[1] - tallA[0]) + (tallB[1] - tallB[0]) == 800, "a tall page keeps both steps");
+        int[] window = SectionSpan.contentWindow(1000, new int[]{120, 400}, new int[]{360, 900});
+        expect(window != null && window[0] == 120 && window[1] == 900, "visible blocks are the section");
         int[] same = SectionSpan.sameScreen(1000, 100, 400);
         expect(same[0] == 100 && same[1] == 400, "same screen");
         System.out.println("SectionSpanTest ok");
