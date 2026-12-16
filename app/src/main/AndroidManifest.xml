@@ -46,6 +46,14 @@
             android:launchMode="singleTask"
             android:theme="@style/Theme.Transparent" />
 
+        <activity
+            android:name=".OpenLinkActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Transparent" />
+
         <service
             android:name=".ProjectionService"
             android:exported="false"

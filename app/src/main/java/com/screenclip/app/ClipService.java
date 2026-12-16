@@ -3,8 +3,6 @@ package com.screenclip.app;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.animation.ValueAnimator;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -62,6 +60,7 @@ public class ClipService extends AccessibilityService
     private static final int KEEP_FILES = 10;      // キャッシュに残す枚数（古いものから自動削除）
     private static final long HIDE_DELAY_MS = 150; // ボタンが写り込まないよう消してから撮るまでの待ち
     private static final long TAP_WINDOW_MS = 380; // 1回タップと3回タップを区別する待ち
+    private static final long OPEN_AFTER_SHOT_MS = 500; // スクショコールバックの外で URL を開く
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -69,6 +68,7 @@ public class ClipService extends AccessibilityService
     private SharedPreferences prefs;
     private WindowManager wm;
     private FrameLayout button;
+    private FrameLayout clip;
     private ImageView face;
     private TypingDotsView dots;
     private WindowManager.LayoutParams lp;
@@ -87,6 +87,8 @@ public class ClipService extends AccessibilityService
     private volatile boolean rangeMode;
     private boolean stopRequested;
     private volatile int rangeGen;
+    private int deliverGen;
+    private volatile boolean captureCut;
     private String rangePkg;
     private ValueAnimator statusAnim;
 
@@ -111,10 +113,10 @@ public class ClipService extends AccessibilityService
         @Override
         public void onStopped() {
             main.post(() -> {
-                if (rangeMode) {
-                    toast(getString(R.string.toast_range_denied));
-                    cancelRange(false);
-                }
+                // 単一アプリ収録は、そのアプリを離れるとここで止まる。撮れたコマは捨てずに結ぶ。
+                if (!rangeMode || stitching) return;
+                captureCut = true;
+                requestStopRange();
             });
         }
 
@@ -224,18 +226,24 @@ public class ClipService extends AccessibilityService
         root.setClipChildren(false);
         root.setClipToPadding(false);
         root.setOnTouchListener(new DragTouch());
+        int w = ButtonAppearance.widthPx(this, prefs);
+        int h = ButtonAppearance.heightPx(this, prefs);
+        clip = new FrameLayout(this);
+        clip.setClipChildren(true);
+        clip.setClipToPadding(true);
         face = new ImageView(this);
         face.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        FrameLayout.LayoutParams faceLp = new FrameLayout.LayoutParams(
-                ButtonAppearance.widthPx(this, prefs), ButtonAppearance.heightPx(this, prefs), Gravity.CENTER);
-        root.addView(face, faceLp);
+        clip.addView(face, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         dots = new TypingDotsView(this);
         dots.setVisibility(View.GONE);
-        root.addView(dots, new FrameLayout.LayoutParams(faceLp.width, faceLp.height, Gravity.CENTER));
+        clip.addView(dots, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(clip, new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
         button = root;
         lp = new WindowManager.LayoutParams(
-                faceLp.width + inset * 2,
-                faceLp.height + inset * 2,
+                w + inset * 2,
+                h + inset * 2,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -258,7 +266,9 @@ public class ClipService extends AccessibilityService
         } catch (RuntimeException e) {
             Log.e(TAG, "addView failed", e);
             button = null;
+            clip = null;
             face = null;
+            dots = null;
         }
     }
 
@@ -271,6 +281,7 @@ public class ClipService extends AccessibilityService
         } catch (RuntimeException ignored) {
         }
         button = null;
+        clip = null;
         face = null;
         dots = null;
     }
@@ -281,9 +292,16 @@ public class ClipService extends AccessibilityService
         int inset = dp(16);
         int w = ButtonAppearance.widthPx(this, prefs);
         int h = ButtonAppearance.heightPx(this, prefs);
-        FrameLayout.LayoutParams faceLp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
-        face.setLayoutParams(faceLp);
-        if (dots != null) dots.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
+        if (clip != null) {
+            clip.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
+            ButtonAppearance.clipToShape(clip, prefs);
+            clip.invalidateOutline();
+        }
+        FrameLayout.LayoutParams fill = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        face.setLayoutParams(fill);
+        if (dots != null) dots.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         lp.width = w + inset * 2;
         lp.height = h + inset * 2;
         if (buttonStatus != ButtonAppearance.STATUS_RECORDING
@@ -474,7 +492,7 @@ public class ClipService extends AccessibilityService
             }
         }
         if (buttonStatus == ButtonAppearance.STATUS_RECORDING) {
-            statusAnim = breathe(1400, 0.75f, 1f, 0.985f, 1.02f);
+            statusAnim = breathe(1400, 0.75f, 1f);
         } else if (working) {
             statusAnim = ValueAnimator.ofFloat(0f, 1f);
             statusAnim.setDuration(980);
@@ -490,30 +508,30 @@ public class ClipService extends AccessibilityService
             statusAnim.setRepeatMode(ValueAnimator.REVERSE);
             statusAnim.setRepeatCount(ValueAnimator.INFINITE);
             statusAnim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            final float lift = ButtonAppearance.heightPx(this, prefs) * 0.035f;
             statusAnim.addUpdateListener(a -> {
                 if (face == null) return;
                 float t = (float) a.getAnimatedValue();
-                face.setTranslationY(-dp(2) * t);
+                face.setTranslationY(-lift * t);
                 face.setAlpha(0.86f + 0.14f * t);
             });
             statusAnim.start();
         } else if (buttonStatus == ButtonAppearance.STATUS_OK && face != null) {
-            face.setScaleX(0.94f);
-            face.setScaleY(0.94f);
-            face.animate().scaleX(1.04f).scaleY(1.04f).setDuration(180).withEndAction(() -> {
-                if (face != null) face.animate().scaleX(1f).scaleY(1f).setDuration(220).start();
-            }).start();
+            face.setScaleX(0.92f);
+            face.setScaleY(0.92f);
+            face.animate().scaleX(1f).scaleY(1f).setDuration(180).start();
         } else if (buttonStatus == ButtonAppearance.STATUS_BAD && face != null) {
-            face.animate().translationX(dp(4)).setDuration(90).withEndAction(() -> {
+            float dx = ButtonAppearance.heightPx(this, prefs) * 0.045f;
+            face.animate().translationX(dx).setDuration(90).withEndAction(() -> {
                 if (face == null) return;
-                face.animate().translationX(-dp(3)).setDuration(90).withEndAction(() -> {
+                face.animate().translationX(-dx * 0.75f).setDuration(90).withEndAction(() -> {
                     if (face != null) face.animate().translationX(0f).setDuration(80).start();
                 }).start();
             }).start();
         }
     }
 
-    private ValueAnimator breathe(int duration, float alphaFrom, float alphaTo, float scaleFrom, float scaleTo) {
+    private ValueAnimator breathe(int duration, float alphaFrom, float alphaTo) {
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
         anim.setDuration(duration);
         anim.setRepeatMode(ValueAnimator.REVERSE);
@@ -523,9 +541,6 @@ public class ClipService extends AccessibilityService
             if (face == null) return;
             float t = (float) a.getAnimatedValue();
             face.setAlpha(alphaFrom + (alphaTo - alphaFrom) * t);
-            float s = scaleFrom + (scaleTo - scaleFrom) * t;
-            face.setScaleX(s);
-            face.setScaleY(s);
         });
         anim.start();
         return anim;
@@ -704,6 +719,8 @@ public class ClipService extends AccessibilityService
         File f = new File(dir, name);
         try (FileOutputStream out = new FileOutputStream(f)) {
             if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new IOException("compress failed");
+            out.flush();
+            out.getFD().sync();
         }
         pruneOld(dir);
         return f;
@@ -726,10 +743,7 @@ public class ClipService extends AccessibilityService
             return;
         }
         Uri uri = ShotProvider.uriFor(this, f);
-        ClipboardManager cm = getSystemService(ClipboardManager.class);
-        ClipData clip = new ClipData(getString(R.string.clip_label),
-                new String[]{ShotProvider.MIME}, new ClipData.Item(uri));
-        cm.setPrimaryClip(clip);
+        ShotClipboard.publish(this, uri);
 
         int mode = prefs.getInt(Prefs.KEY_SEND_MODE, Prefs.SEND_URL);
         if (mode != Prefs.SEND_COPY && mode != Prefs.SEND_URL) {
@@ -746,13 +760,21 @@ public class ClipService extends AccessibilityService
         busy = true;
         setButtonShown(true);
         setStatus(ButtonAppearance.STATUS_SENDING);
-        sender.send(url, null, null, uri, prevPkg,
-                prefs.getBoolean(Prefs.KEY_AUTO_SEND, true),
-                prefs.getBoolean(Prefs.KEY_RETURN_BACK, true),
-                this::showOutcome);
+        final int gen = ++deliverGen;
+        final String openUrl = url;
+        // 単押しは takeScreenshot のコールバックから来ている。同じターンでブラウザを開くと
+        // システムが startActivity を捨てる。範囲撮影と同じく、ファイルを書き終えてから開く。
+        main.postDelayed(() -> {
+            if (gen != deliverGen || !busy) return;
+            sender.send(openUrl, null, null, uri, prevPkg,
+                    prefs.getBoolean(Prefs.KEY_AUTO_SEND, true),
+                    prefs.getBoolean(Prefs.KEY_RETURN_BACK, true),
+                    this::showOutcome);
+        }, OPEN_AFTER_SHOT_MS);
     }
 
     private void showOutcome(boolean ok) {
+        deliverGen++;
         busy = false;
         stitching = false;
         stopRequested = false;
@@ -851,12 +873,15 @@ public class ClipService extends AccessibilityService
                 Rect mapped = mapButton(screenButton, rec);
                 bmp = RangeAssembler.assemble(rec.shots, mapped);
                 if (bmp == null) {
+                    final boolean cut = captureCut;
+                    captureCut = false;
                     main.post(() -> {
-                        toast(getString(R.string.toast_range_empty));
+                        toast(getString(cut ? R.string.toast_range_cut_empty : R.string.toast_range_empty));
                         showOutcome(false);
                     });
                     return;
                 }
+                captureCut = false;
                 file = writePng(bmp);
             } catch (Throwable ex) {
                 Log.e(TAG, "range save failed", ex);

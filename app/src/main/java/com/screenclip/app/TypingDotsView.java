@@ -37,18 +37,31 @@ public class TypingDotsView extends View {
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float diameter = Math.min(w, h) * 0.22f;
-        float gap = diameter * 0.42f;
-        float total = diameter * 3f + gap * 2f;
-        float left = (w - total) / 2f;
-        float baseY = h / 2f;
+        // 円の内側に収まる半径。ボタンの大きさ（ユーザー設定）に比例させる。
+        float safe = Math.min(w, h) * 0.30f;
+        float cx0 = w / 2f;
+        float cy0 = h / 2f;
+        float diameter = safe * 0.46f;
+        float step = diameter * 1.55f;
+        float bounce = diameter * 0.42f;
         for (int i = 0; i < 3; i++) {
             float wave = wave(phase - i * 0.18f);
             paint.setAlpha(70 + Math.round(185f * wave));
-            float r = diameter * (0.38f + 0.14f * wave);
-            float cx = left + diameter / 2f + i * (diameter + gap);
-            float cy = baseY - wave * diameter * 0.55f;
-            canvas.drawCircle(cx, cy, r, paint);
+            float r = diameter * (0.32f + 0.10f * wave);
+            float x = cx0 + (i - 1) * step;
+            float y = cy0 - wave * bounce;
+            float dx = x - cx0;
+            float dy = y - cy0;
+            float dist = (float) Math.hypot(dx, dy);
+            float limit = safe - r;
+            if (limit < 1f) limit = 1f;
+            if (dist > limit && dist > 0f) {
+                float scale = limit / dist;
+                x = cx0 + dx * scale;
+                y = cy0 + dy * scale;
+                r = Math.min(r, limit);
+            }
+            canvas.drawCircle(x, y, r, paint);
         }
     }
 

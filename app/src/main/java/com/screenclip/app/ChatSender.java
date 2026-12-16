@@ -75,11 +75,14 @@ final class ChatSender {
         boolean cancelled;
         boolean sent;
         boolean shareMode;
+        boolean clipRefreshed;
         long openedAt;
         long deadline;
         long pastedAt;
         int pasteAttempts;
+        int openAttempt;
         String chatPkg;
+        String browserPkg;
 
         Job(String url, String targetPackage, String fallbackUrl, Uri image, String prevPkg,
             boolean autoSend, boolean returnBack, Done done) {
@@ -128,10 +131,11 @@ final class ChatSender {
             UrlOpener.Plan plan = UrlOpener.plan(raw);
             if (plan == null) return false;
             if (plan.sharedLink) svc.toast(svc.getString(R.string.toast_view_only_link));
-            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(plan.url));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            openAttempt = BrowserLaunch.begin();
             try {
-                svc.startActivity(i);
+                // サービスの startActivity を直接ブラウザに向けると、単押しの
+                // takeScreenshot の直後は捨てられる。自アプリの画面を挟む。
+                OpenLinkActivity.start(svc, plan.url, openAttempt);
                 return true;
             } catch (ActivityNotFoundException | SecurityException e) {
                 return false;
@@ -166,11 +170,51 @@ final class ChatSender {
             }
         }
 
+        /** 開き先のブラウザに着いたか。撮影していた画面の「閲覧専用」では判断しない。 */
+        private boolean arrived() {
+            if (browserPkg == null) browserPkg = BrowserLaunch.launchedPackage();
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root == null || root.getPackageName() == null) return false;
+            String pkg = root.getPackageName().toString();
+            if (pkg.equals(svc.getPackageName()) || pkg.equals("com.android.systemui")) return false;
+            if (UrlOpener.isResolver(pkg)) return false;
+            if (browserPkg != null && pkg.equals(browserPkg)) {
+                if (prevPkg != null && pkg.equals(prevPkg)) return now() - openedAt > 1200;
+                return true;
+            }
+            if (browserPkg != null) return false;
+            if (prevPkg != null && pkg.equals(prevPkg)) return false;
+            return now() - openedAt > 800;
+        }
+
+        private void refreshClip(boolean force) {
+            if (image == null) return;
+            if (browserPkg == null) browserPkg = BrowserLaunch.launchedPackage();
+            ShotClipboard.grant(svc, image, browserPkg);
+            if (force || !clipRefreshed) {
+                clipRefreshed = true;
+                ShotClipboard.publish(svc, image);
+            }
+        }
+
+        /**
+         * 入力欄があるページは編集できる。履歴に「閲覧専用」と書いてあっても貼る。
+         * 撮影元の画面は arrived() で除外済み。
+         */
+        private boolean viewOnlyDestination() {
+            if (browserPkg != null && browserPkg.equals(prevPkg) && now() - openedAt < SKIP_PREV_APP_MS) {
+                return false;
+            }
+            if (composer() != null) return false;
+            return pageSaysViewOnly();
+        }
+
         private boolean pageSaysViewOnly() {
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             if (root == null) return false;
             String text = visibleText(root, 0).toLowerCase(java.util.Locale.ROOT);
-            return text.contains("閲覧専用");
+            return text.contains("閲覧専用") || text.contains("view only")
+                    || text.contains("read-only") || text.contains("read only");
         }
 
         private String visibleText(AccessibilityNodeInfo n, int depth) {
@@ -189,7 +233,18 @@ final class ChatSender {
 
         void findSendOrPaste() {
             if (cancelled) return;
-            if (pageSaysViewOnly()) {
+            if (!arrived()) {
+                if (BrowserLaunch.settled() && BrowserLaunch.lastOpenFailed()
+                        && BrowserLaunch.launchedPackage() == null) {
+                    fail(R.string.toast_url_bad);
+                    return;
+                }
+                if (now() > deadline) fail(R.string.toast_url_bad);
+                else h.postDelayed(this::findSendOrPaste, POLL_MS);
+                return;
+            }
+            refreshClip(false);
+            if (viewOnlyDestination()) {
                 fail(R.string.toast_view_only_page);
                 return;
             }
@@ -237,13 +292,22 @@ final class ChatSender {
 
         void findAndPaste() {
             if (cancelled) return;
-            if (pageSaysViewOnly()) {
-                fail(R.string.toast_view_only_page);
+            if (!arrived()) {
+                if (BrowserLaunch.settled() && BrowserLaunch.lastOpenFailed()
+                        && BrowserLaunch.launchedPackage() == null) {
+                    fail(R.string.toast_url_bad);
+                    return;
+                }
+                if (now() > deadline) fail(R.string.toast_url_bad);
+                else h.postDelayed(this::findAndPaste, POLL_MS);
                 return;
             }
+            refreshClip(false);
             AccessibilityNodeInfo edit = composer();
             if (edit == null) {
-                if (now() > deadline) {
+                if (viewOnlyDestination()) {
+                    fail(R.string.toast_view_only_page);
+                } else if (now() > deadline) {
                     fail(R.string.toast_no_input);
                 } else {
                     h.postDelayed(this::findAndPaste, POLL_MS);
@@ -257,6 +321,7 @@ final class ChatSender {
 
         void paste() {
             if (cancelled) return;
+            refreshClip(true);
             AccessibilityNodeInfo edit = composer();
             boolean ok = edit != null && edit.performAction(AccessibilityNodeInfo.ACTION_PASTE);
             if (!ok) {

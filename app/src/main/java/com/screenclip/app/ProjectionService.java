@@ -237,6 +237,10 @@ public class ProjectionService extends Service {
             boolean clean = hideOccluder;
             Bitmap bmp = toBitmap(image);
             if (bmp == null) return;
+            if (isBlank(bmp)) {
+                bmp.recycle();
+                return;
+            }
             File dir = recordDir();
             File file = new File(dir, String.format(java.util.Locale.US, "f_%03d.jpg", saved));
             try (FileOutputStream out = new FileOutputStream(file)) {
@@ -245,6 +249,8 @@ public class ProjectionService extends Service {
                     file.delete();
                     return;
                 }
+                out.flush();
+                out.getFD().sync();
             } catch (Exception e) {
                 Log.e(TAG, "frame save", e);
                 //noinspection ResultOfMethodCallIgnored
@@ -304,6 +310,30 @@ public class ProjectionService extends Service {
 
     private File recordDir() {
         return new File(getCacheDir(), "range");
+    }
+
+    /** アプリ切替の真っ黒なコマ。暗いだけの画面は、明るさのばらつきで残す。 */
+    private static boolean isBlank(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= 1 || h <= 1) return true;
+        int stepX = Math.max(1, w / 24);
+        int stepY = Math.max(1, h / 24);
+        int n = 0;
+        int dark = 0;
+        int min = 255;
+        int max = 0;
+        for (int y = stepY / 2; y < h; y += stepY) {
+            for (int x = stepX / 2; x < w; x += stepX) {
+                int p = bmp.getPixel(x, y);
+                int lum = (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 4 + (p & 255)) / 8;
+                if (lum < 12) dark++;
+                if (lum < min) min = lum;
+                if (lum > max) max = lum;
+                n++;
+            }
+        }
+        return n > 0 && dark * 100 / n >= 97 && (max - min) < 8;
     }
 
     private static Bitmap toBitmap(Image image) {
