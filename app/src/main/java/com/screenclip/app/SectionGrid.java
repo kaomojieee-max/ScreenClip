@@ -202,7 +202,16 @@ final class SectionGrid {
             compactSpans(spanTop[slot], spanBot[slot], spanCount, slot);
             return;
         }
-        if (count >= cap) return;
+        if (count >= cap) {
+            int bigger = Math.max(4, cap * 2);
+            int[] grownTop = new int[bigger];
+            int[] grownBot = new int[bigger];
+            System.arraycopy(spanTop[slot], 0, grownTop, 0, cap);
+            System.arraycopy(spanBot[slot], 0, grownBot, 0, cap);
+            spanTop[slot] = grownTop;
+            spanBot[slot] = grownBot;
+            cap = bigger;
+        }
         int at = count;
         for (int s = 0; s < count; s++) {
             if (from < spanTop[slot][s]) {

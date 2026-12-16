@@ -306,7 +306,7 @@ final class StitchMath {
      */
     static Edge junction(int[] lower, int[] upper, int w, int h) {
         if (lower == null || upper == null || w < 8 || h < 40) return new Edge(0, false, false);
-        int band = 8;
+        int band = 2;
         int x0 = w / 8;
         int x1 = Math.max(x0 + 1, w - w / 8);
         int step = Math.max(1, (x1 - x0) / 16);
