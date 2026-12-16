@@ -33,6 +33,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
@@ -49,7 +50,7 @@ import java.util.concurrent.Executors;
  * 常駐サービス本体。
  * ・画面の上にボタンを出す（どのアプリを開いていても表示される）
  * ・1回タップで画面を撮り、ギャラリーには保存せずクリップボードへコピー
- * ・3回タップで範囲撮影。ユーザーが自分でスクロールした分を1枚につなぐ
+ * ・3回タップで範囲。開始と終了を画面上でタップし、そのあいだを送る
  * ・ドラッグで移動。下の ✕ に置くと終了
  * ・チャットURLが設定されていれば、そのチャットを開いて貼り付け・送信（ChatSender）
  */
@@ -77,7 +78,6 @@ public class ClipService extends AccessibilityService
     private WindowManager.LayoutParams dismissLp;
     private boolean dismissHot;
     private int buttonStatus = ButtonAppearance.STATUS_IDLE;
-    private boolean awaitingConsent;
     private ChatSender sender;
     private boolean busy;
     private boolean stitching;
@@ -85,48 +85,25 @@ public class ClipService extends AccessibilityService
 
     private int tapCount;
     private volatile boolean rangeMode;
+    private static final int RANGE_OFF = 0;
+    private static final int RANGE_START = 1;
+    private static final int RANGE_END = 2;
+    private int rangePhase = RANGE_OFF;
     private boolean stopRequested;
     private volatile int rangeGen;
     private int deliverGen;
-    private volatile boolean captureCut;
     private String rangePkg;
     private ValueAnimator statusAnim;
-
-    private final ProjectionService.Listener projectionListener = new ProjectionService.Listener() {
-        @Override
-        public void onReady() {
-            main.post(() -> {
-                if (!awaitingConsent) return;
-                awaitingConsent = false;
-                beginRecording();
-            });
-        }
-
-        @Override
-        public void onDenied() {
-            main.post(() -> {
-                awaitingConsent = false;
-                toast(getString(R.string.toast_range_denied));
-            });
-        }
-
-        @Override
-        public void onStopped() {
-            main.post(() -> {
-                // 単一アプリ収録は、そのアプリを離れるとここで止まる。撮れたコマは捨てずに結ぶ。
-                if (!rangeMode || stitching) return;
-                captureCut = true;
-                requestStopRange();
-            });
-        }
-
-        @Override
-        public void onLimit() {
-            main.post(() -> {
-                if (rangeMode) toast(getString(R.string.toast_range_limit));
-            });
-        }
-    };
+    private FrameLayout markLayer;
+    private TextView markLabel;
+    private WindowManager.LayoutParams markLp;
+    private final java.util.ArrayList<File> rangeFrames = new java.util.ArrayList<>();
+    private int rangeStartY = -1;
+    private int rangeEndY = -1;
+    private int rangeScreenH = 1;
+    private boolean rangeScrolled;
+    private boolean rangeShotBusy;
+    private long lastRangeShot;
 
     private final Runnable flushTaps = () -> {
         int n = tapCount;
@@ -144,7 +121,6 @@ public class ClipService extends AccessibilityService
         prefs.registerOnSharedPreferenceChangeListener(this);
         wm = getSystemService(WindowManager.class);
         sender = new ChatSender(this, main);
-        ProjectionService.setListener(projectionListener);
         applyRunningState();
     }
 
@@ -159,6 +135,10 @@ public class ClipService extends AccessibilityService
             if (!p.equals(getPackageName()) && !p.equals("com.android.systemui")) {
                 lastForegroundPkg = p;
             }
+        } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && rangePhase == RANGE_END) {
+            rangeScrolled = true;
+            long now = SystemClock.uptimeMillis();
+            if (!rangeShotBusy && now - lastRangeShot > 700) captureRangeFrame(null);
         }
     }
 
@@ -191,7 +171,6 @@ public class ClipService extends AccessibilityService
         if (sender != null) sender.cancel();
         cancelRange(false);
         removeButton();
-        ProjectionService.setListener(null);
         ProjectionService.stop(this);
         busy = false;
         stitching = false;
@@ -621,8 +600,7 @@ public class ClipService extends AccessibilityService
                             rememberPosition();
                         }
                     } else if (rangeMode) {
-                        v.performClick();
-                        requestStopRange();
+                        // 開始と終了は画面上のタップ。ボタンはドラッグ用のまま。
                     } else if (busy || stitching) {
                         toast(getString(R.string.toast_busy));
                     } else {
@@ -787,127 +765,393 @@ public class ClipService extends AccessibilityService
         }, ok ? 900 : 700);
     }
 
-    // ---------------------------------------------------------------- range capture
+    // ---------------------------------------------------------------- range taps
 
     private void startRange() {
         if (busy || stitching) {
             toast(getString(R.string.toast_busy));
             return;
         }
+        if (rangeMode) cancelRange(false);
         rangePkg = currentForegroundPackage();
-        if (button != null) button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        if (!ProjectionService.isReady()) {
-            awaitingConsent = true;
-            toast(getString(R.string.toast_range_need));
-            ProjectionService.requestConsent(this);
-            return;
-        }
-        beginRecording();
-    }
-
-    private void beginRecording() {
-        File dir = new File(getCacheDir(), "range");
-        if (!ProjectionService.startRecording(dir)) {
-            toast(getString(R.string.toast_range_denied));
-            return;
-        }
         rangeGen++;
         rangeMode = true;
         stopRequested = false;
-        toast(getString(R.string.toast_range_start));
-        ProjectionService.setHideOccluder(true);
-        setButtonShown(false);
-        main.postDelayed(() -> {
-            if (!rangeMode) return;
-            ProjectionService.setHideOccluder(false);
-            setButtonShown(true);
-            setStatus(ButtonAppearance.STATUS_RECORDING);
-        }, 480);
+        rangeScrolled = false;
+        rangeStartY = -1;
+        rangeEndY = -1;
+        rangeScreenH = Math.max(1, screenBounds().height());
+        clearRangeFrames();
+        if (button != null) button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        showMarkLayer(true);
+        setRangePhase(RANGE_START);
+        toast(getString(R.string.toast_range_tap_start));
     }
 
-    private void requestStopRange() {
-        if (stitching || !rangeMode) return;
-        rangeMode = false;
-        if (button != null) button.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        beginStitchSend();
+    private void onRangePoint(float rawY) {
+        if (rangeShotBusy || stitching) return;
+        int y = Math.round(rawY);
+        if (rangePhase == RANGE_START) {
+            rangeStartY = y;
+            captureRangeFrame(() -> {
+                if (!rangeMode) return;
+                showMarkLayer(true);
+                setRangePhase(RANGE_END);
+                toast(getString(R.string.toast_range_tap_end));
+            });
+        } else if (rangePhase == RANGE_END) {
+            rangeEndY = y;
+            captureRangeFrame(this::finishRange);
+        }
     }
 
-    private void cancelRange(boolean send) {
-        boolean was = rangeMode;
-        rangeMode = false;
-        awaitingConsent = false;
-        if (send && was) {
-            requestStopRange();
+    private void setRangePhase(int phase) {
+        rangePhase = phase;
+        if (markLabel == null) return;
+        int text = phase == RANGE_END ? R.string.range_hint_end : R.string.range_hint_start;
+        markLabel.setText(text);
+    }
+
+    private void showMarkLayer(boolean touchable) {
+        if (wm == null) return;
+        if (markLayer == null) {
+            FrameLayout root = new FrameLayout(this);
+            TextView label = new TextView(this);
+            label.setTextColor(0xFFFFFFFF);
+            label.setTextSize(15);
+            label.setPadding(dp(16), dp(10), dp(16), dp(10));
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xF21C1C1E);
+            bg.setCornerRadius(dp(12));
+            label.setBackground(bg);
+            label.setClickable(false);
+            FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            tlp.topMargin = dp(40);
+            root.addView(label, tlp);
+            root.setOnTouchListener(new MarkTouch());
+            markLp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    PixelFormat.TRANSLUCENT);
+            markLp.gravity = Gravity.TOP | Gravity.START;
+            try {
+                wm.addView(root, markLp);
+            } catch (RuntimeException e) {
+                Log.e(TAG, "mark layer", e);
+                return;
+            }
+            markLayer = root;
+            markLabel = label;
+            raiseButton();
+        }
+        if (touchable) markLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        else markLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        markLayer.setVisibility(View.VISIBLE);
+        try {
+            wm.updateViewLayout(markLayer, markLp);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void raiseButton() {
+        if (button == null || wm == null || lp == null) return;
+        try {
+            wm.removeView(button);
+            wm.addView(button, lp);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void hideMarkLayer() {
+        rangePhase = RANGE_OFF;
+        if (markLayer == null) return;
+        try {
+            wm.removeView(markLayer);
+        } catch (RuntimeException ignored) {
+        }
+        markLayer = null;
+        markLabel = null;
+        markLp = null;
+    }
+
+    /** ボタンと案内を隠してから1枚撮る。then はメインスレッド。 */
+    private void captureRangeFrame(Runnable then) {
+        if (!rangeMode || rangeShotBusy) {
+            if (then != null) then.run();
             return;
         }
-        if (was) {
-            ProjectionService.Recording rec = ProjectionService.stopRecording();
-            deleteShots(rec);
-        }
-        if (buttonStatus == ButtonAppearance.STATUS_RECORDING
-                || buttonStatus == ButtonAppearance.STATUS_WORKING) {
-            setStatus(ButtonAppearance.STATUS_IDLE);
-        }
+        rangeShotBusy = true;
+        lastRangeShot = SystemClock.uptimeMillis();
+        setButtonShown(false);
+        if (markLayer != null) markLayer.setVisibility(View.INVISIBLE);
+        final int gen = rangeGen;
+        main.postDelayed(() -> takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(),
+                new TakeScreenshotCallback() {
+                    @Override
+                    public void onSuccess(ScreenshotResult result) {
+                        HardwareBuffer hb = result.getHardwareBuffer();
+                        android.graphics.ColorSpace cs = result.getColorSpace();
+                        io.execute(() -> {
+                            File file = null;
+                            try {
+                                file = rangeFileFromHardware(hb, cs);
+                            } catch (Exception ex) {
+                                Log.e(TAG, "range frame", ex);
+                            } finally {
+                                hb.close();
+                            }
+                            File saved = file;
+                            main.post(() -> {
+                                rangeShotBusy = false;
+                                if (gen == rangeGen && rangeMode && saved != null) rangeFrames.add(saved);
+                                else if (saved != null) //noinspection ResultOfMethodCallIgnored
+                                    saved.delete();
+                                if (rangeMode) {
+                                    setButtonShown(true);
+                                    if (markLayer != null) markLayer.setVisibility(View.VISIBLE);
+                                }
+                                if (then != null && gen == rangeGen) then.run();
+                            });
+                        });
+                    }
+
+                    @Override
+                    public void onFailure(int errorCode) {
+                        rangeShotBusy = false;
+                        if (rangeMode) {
+                            setButtonShown(true);
+                            if (markLayer != null) markLayer.setVisibility(View.VISIBLE);
+                        }
+                        if (errorCode != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                            Log.w(TAG, "range shot " + errorCode);
+                        }
+                        if (then != null && gen == rangeGen) then.run();
+                    }
+                }), HIDE_DELAY_MS);
     }
 
-    private void beginStitchSend() {
+    private void finishRange() {
         if (stitching) return;
         stitching = true;
         rangeMode = false;
         busy = true;
-        ProjectionService.Recording rec = ProjectionService.stopRecording();
-        final Rect screenButton = visualButtonRect();
-        final String pkg = rangePkg;
-        final int gen = rangeGen;
+        hideMarkLayer();
         setButtonShown(true);
         setStatus(ButtonAppearance.STATUS_WORKING);
         toast(getString(R.string.toast_range_stitching));
+        final java.util.ArrayList<File> frames = new java.util.ArrayList<>(rangeFrames);
+        rangeFrames.clear();
+        final int startY = rangeStartY;
+        final int endY = rangeEndY < 0 ? startY : rangeEndY;
+        final int screenH = rangeScreenH;
+        final boolean scrolled = rangeScrolled;
+        final String pkg = rangePkg;
+        final int gen = rangeGen;
         io.execute(() -> {
             Bitmap bmp = null;
             File file = null;
             try {
-                if (gen != rangeGen && !stitching) {
-                    main.post(() -> showOutcome(false));
-                    return;
-                }
-                Rect mapped = mapButton(screenButton, rec);
-                bmp = RangeAssembler.assemble(rec.shots, mapped);
+                bmp = buildRangeBitmap(frames, startY, endY, screenH, scrolled);
                 if (bmp == null) {
-                    final boolean cut = captureCut;
-                    captureCut = false;
                     main.post(() -> {
-                        toast(getString(cut ? R.string.toast_range_cut_empty : R.string.toast_range_empty));
+                        toast(getString(R.string.toast_range_empty));
                         showOutcome(false);
                     });
                     return;
                 }
-                captureCut = false;
                 file = writePng(bmp);
             } catch (Throwable ex) {
-                Log.e(TAG, "range save failed", ex);
+                Log.e(TAG, "range save", ex);
             } finally {
                 if (bmp != null && !bmp.isRecycled()) bmp.recycle();
-                deleteShots(rec);
+                for (File f : frames) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+            }
+            if (gen != rangeGen && !stitching) {
+                main.post(() -> showOutcome(false));
+                return;
             }
             File out = file;
             main.post(() -> afterSaved(out, pkg));
         });
     }
 
-    private static Rect mapButton(Rect screen, ProjectionService.Recording rec) {
-        if (screen == null || rec.screenW <= 0 || rec.screenH <= 0 || rec.width <= 0) return new Rect();
-        float sx = rec.width / (float) rec.screenW;
-        float sy = rec.height / (float) rec.screenH;
-        return new Rect(Math.round(screen.left * sx), Math.round(screen.top * sy),
-                Math.round(screen.right * sx), Math.round(screen.bottom * sy));
+    private static Bitmap buildRangeBitmap(java.util.List<File> frames, int startY, int endY,
+                                           int screenH, boolean scrolled) {
+        java.util.ArrayList<Bitmap> bitmaps = new java.util.ArrayList<>();
+        try {
+            for (File f : frames) {
+                Bitmap b = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath());
+                if (b != null) bitmaps.add(b);
+            }
+            if (bitmaps.isEmpty()) return null;
+            Bitmap last = bitmaps.get(bitmaps.size() - 1);
+            int frameH = last.getHeight();
+            int sy = scaleY(startY, screenH, frameH);
+            int ey = scaleY(endY, screenH, frameH);
+            if (!scrolled || bitmaps.size() == 1) {
+                int[] rows = RangeSpan.rows(frameH, frameH, sy, ey, false);
+                return crop(last, rows[0], rows[1]);
+            }
+            int w = bitmaps.get(0).getWidth();
+            int h = bitmaps.get(0).getHeight();
+            int[][] px = new int[bitmaps.size()][];
+            for (int i = 0; i < bitmaps.size(); i++) {
+                Bitmap b = bitmaps.get(i);
+                if (b.getWidth() != w || b.getHeight() != h) {
+                    Bitmap scaled = Bitmap.createScaledBitmap(b, w, h, true);
+                    if (scaled != b) b.recycle();
+                    b = scaled;
+                    bitmaps.set(i, b);
+                }
+                int[] row = new int[w * h];
+                b.getPixels(row, 0, w, 0, 0, w, h);
+                px[i] = row;
+            }
+            StitchMath.Panorama panorama = StitchMath.stitch(px, w, h, null, 0, 0);
+            if (panorama.height <= 0) return null;
+            Bitmap full = Bitmap.createBitmap(panorama.width, panorama.height, Bitmap.Config.ARGB_8888);
+            full.setPixels(panorama.pixels, 0, panorama.width, 0, 0, panorama.width, panorama.height);
+            int[] rows = RangeSpan.rows(panorama.height, h, sy, ey, true);
+            Bitmap cut = crop(full, rows[0], rows[1]);
+            if (cut != full) full.recycle();
+            return cut;
+        } finally {
+            for (Bitmap b : bitmaps) if (b != null && !b.isRecycled()) b.recycle();
+        }
     }
 
-    private static void deleteShots(ProjectionService.Recording rec) {
-        if (rec == null) return;
-        for (RangeAssembler.Shot s : rec.shots) {
-            if (s.file != null) //noinspection ResultOfMethodCallIgnored
-                s.file.delete();
+    private static int scaleY(int screenY, int screenH, int frameH) {
+        if (screenH <= 0) return 0;
+        return Math.max(0, Math.min(frameH - 1, screenY * frameH / screenH));
+    }
+
+    private File rangeFileFromHardware(HardwareBuffer hb, android.graphics.ColorSpace cs) throws IOException {
+        Bitmap hw = Bitmap.wrapHardwareBuffer(hb, cs);
+        if (hw == null) throw new IOException("wrapHardwareBuffer returned null");
+        Bitmap bmp = hw.copy(Bitmap.Config.ARGB_8888, false);
+        hw.recycle();
+        if (bmp == null) throw new IOException("copy returned null");
+        try {
+            File dir = new File(getCacheDir(), "range-marks");
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdirs failed");
+            File f = new File(dir, "m_" + System.nanoTime() + ".jpg");
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) throw new IOException("compress failed");
+                out.flush();
+                out.getFD().sync();
+            }
+            return f;
+        } finally {
+            bmp.recycle();
         }
+    }
+
+    private static Bitmap crop(Bitmap src, int top, int bottom) {
+        int y = Math.max(0, Math.min(top, src.getHeight() - 1));
+        int h = Math.max(1, Math.min(bottom, src.getHeight()) - y);
+        Bitmap region = Bitmap.createBitmap(src, 0, y, src.getWidth(), h);
+        Bitmap copy = region.copy(Bitmap.Config.ARGB_8888, false);
+        if (region != copy && region != src) region.recycle();
+        return copy != null ? copy : region;
+    }
+
+    private void cancelRange(boolean send) {
+        boolean was = rangeMode;
+        rangeMode = false;
+        rangePhase = RANGE_OFF;
+        rangeGen++;
+        if (send && was) {
+            finishRange();
+            return;
+        }
+        hideMarkLayer();
+        clearRangeFrames();
+        if (buttonStatus == ButtonAppearance.STATUS_WORKING) setStatus(ButtonAppearance.STATUS_IDLE);
+    }
+
+    private void clearRangeFrames() {
+        for (File f : rangeFrames) //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        rangeFrames.clear();
+    }
+
+    private final class MarkTouch implements View.OnTouchListener {
+        private final int slop = ViewConfiguration.get(ClipService.this).getScaledTouchSlop();
+        private float downX, downY;
+        private long downTime;
+        private boolean moved;
+
+        @Override
+        public boolean onTouch(View v, MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getRawX();
+                    downY = e.getRawY();
+                    downTime = e.getEventTime();
+                    moved = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (Math.hypot(e.getRawX() - downX, e.getRawY() - downY) > slop) moved = true;
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (!moved && (rangePhase == RANGE_START || rangePhase == RANGE_END)) {
+                        onRangePoint(e.getRawY());
+                    } else if (moved) {
+                        if (rangePhase == RANGE_END) rangeScrolled = true;
+                        replayScroll(downX, downY, e.getRawX(), e.getRawY(),
+                                e.getEventTime() - downTime);
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    /** 指を動かした操作は終了タップにしない。ページ側へ同じ動きを渡してスクロールさせる。 */
+    private void replayScroll(float x0, float y0, float x1, float y1, long durationMs) {
+        if (markLayer == null || markLp == null || wm == null) return;
+        markLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try {
+            wm.updateViewLayout(markLayer, markLp);
+        } catch (RuntimeException ignored) {
+        }
+        Path path = new Path();
+        path.moveTo(x0, y0);
+        path.lineTo(x1, y1);
+        long dur = Math.max(80L, Math.min(durationMs, 1200L));
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, dur))
+                .build();
+        dispatchGesture(gesture, new GestureResultCallback() {
+            @Override
+            public void onCompleted(GestureDescription gestureDescription) {
+                restoreMarkTouch();
+            }
+
+            @Override
+            public void onCancelled(GestureDescription gestureDescription) {
+                restoreMarkTouch();
+            }
+        }, null);
+    }
+
+    private void restoreMarkTouch() {
+        main.post(() -> {
+            if (markLayer == null || markLp == null || wm == null) return;
+            if (rangePhase != RANGE_START && rangePhase != RANGE_END) return;
+            markLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            try {
+                wm.updateViewLayout(markLayer, markLp);
+            } catch (RuntimeException ignored) {
+            }
+        });
     }
 
     // ---------------------------------------------------------------- helpers for ChatSender

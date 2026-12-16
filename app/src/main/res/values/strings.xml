@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">スクショクリップ</string>
     <string name="a11y_label">スクショクリップ</string>
-    <string name="a11y_description">画面に小さなボタンを表示します。1回タップで今の画面を、3回タップでスクロールした範囲を撮ってクリップボードにコピーします（ギャラリーには保存しません）。設定したチャットURLがあれば、そのチャットに貼り付けて送信します。</string>
+    <string name="a11y_description">画面に小さなボタンを表示します。1回タップで今の画面を撮ります。3回タップのあと、開始位置と終了位置を画面上でタップした範囲を撮ってクリップボードにコピーします（ギャラリーには保存しません）。あいだにスクロールもできます。設定したチャットURLがあれば、そのチャットに貼り付けて送信します。</string>
 
     <string name="start">開始</string>
     <string name="stop">終了</string>
@@ -13,14 +13,14 @@
     <string name="send_mode_claude">Claude</string>
     <string name="send_mode_chatgpt">ChatGPT</string>
     <string name="send_help_copy">スクショはクリップボードに入るだけです。自分で貼り付けます。</string>
-    <string name="send_help_url">貼ったURLを、入っている Claude または ChatGPT アプリで開きます。そのURLを扱えるアプリが無いときだけブラウザで開きます。共有リンク（/share/ や /public/）は閲覧専用なので知らせます。自分のチャットは claude.ai/chat/… や chatgpt.com/c/… を貼ってください。</string>
+    <string name="send_help_url">貼ったURLを、最初の版と同じ開き方で開きます。端末がそのリンクを Claude や ChatGPT に渡しているときはそのアプリ、そうでなければブラウザです。共有リンク（/share/ や /public/）は閲覧専用なので知らせます。自分のチャットは claude.ai/chat/… や chatgpt.com/c/… を貼ってください。</string>
     <string name="url_help">送りたいチャットのURLです。Claude や ChatGPT のチャット画面を開いたときのアドレスを貼ります。</string>
     <string name="url_hint">https://claude.ai/chat/…</string>
     <string name="paste_url">クリップボードから貼る</string>
     <string name="clear_url">消去</string>
     <string name="auto_send">送信ボタンまで自動で押す</string>
     <string name="return_back">送信後に元のアプリへ戻る</string>
-    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）。「URLを開く」なら、そのあとチャットを開きます\n・2回タップ → 何もしません\n・3回タップ → 範囲撮影。自分でスクロールし、もう一度1回タップで1枚につなぐ\n・処理中はボタンの中で「・・・」が順番に浮かびます。送信中は矢印が少し持ち上がります\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
+    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）。「URLを開く」なら、保存のあとチャットを開きます\n・2回タップ → 何もしません\n・3回タップ → 開始位置をタップ。必要ならスクロールし、終了位置をタップ\n・処理中はボタンの中で「・・・」が順番に浮かびます。送信中は矢印が少し持ち上がります\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
 
     <string name="section_look">ボタンの見た目</string>
     <string name="look_help">色・大きさ・形・アイコン・透明度。プレビューの通り、表示中のボタンにもすぐ反映されます。</string>
@@ -52,7 +52,11 @@
     <string name="toast_view_only_link">このURLは共有リンクです。閲覧専用で開きます。編集するなら、自分のチャットのURL（claude.ai/chat/… や chatgpt.com/c/…）を貼ってください</string>
     <string name="toast_view_only_page">開いたページは閲覧専用でした。画像はコピーしてあります。自分のチャットのURLを貼り直してください</string>
     <string name="dismiss_desc">ここにドロップすると終了</string>
-    <string name="toast_range_start">範囲撮影を開始しました。自分でスクロールして、終わったらボタンを1回タップ</string>
+    <string name="toast_range_start">範囲の開始位置をタップしてください</string>
+    <string name="toast_range_tap_start">画面の上で、範囲の開始位置をタップしてください</string>
+    <string name="toast_range_tap_end">終了位置をタップしてください。指を動かすとスクロールします</string>
+    <string name="range_hint_start">開始位置をタップ</string>
+    <string name="range_hint_end">終了位置をタップ（指を動かすとスクロール）</string>
     <string name="toast_range_stitching">画像をつないでいます</string>
     <string name="toast_range_empty">まだ1枚も撮れていません</string>
     <string name="toast_range_cut_empty">画面を切り替えたときに収録が止まり、画像が残りませんでした。範囲撮影の許可は「画面全体」にしてください</string>

@@ -12,10 +12,9 @@ import java.util.Locale;
  * 閲覧専用になるのはその共有URLと、ブラウザが以前の共有タブを使い回したとき。
  * ChatGPT の /c/ はアプリの既存会話を開くディープリンクとして確認されている。
  *
- * そのホストを扱える Claude / ChatGPT アプリがあれば、その Activity を明示して開く。
- * アプリが無い、またはそのURLを扱えないときだけブラウザに落とす。
+ * 実際に開くのは最初の版と同じ暗黙の ACTION_VIEW。
+ * パッケージも Component も付けない。Browser.EXTRA_APPLICATION_ID だけ付ける。
  * リゾルバへ setPackage すると startActivity が例外なしで捨てられるので、使わない。
- * Browser.EXTRA_APPLICATION_ID は付けない。共有タブを使い回す。
  */
 final class UrlOpener {
     static final String PKG_CLAUDE = "com.anthropic.claude";
@@ -58,7 +57,20 @@ final class UrlOpener {
     private UrlOpener() {
     }
 
-    /** http(s) でないときは null。パスは変えない。フラグメントだけ外す。 */
+    /**
+     * 最初の版と同じ。トリムするだけで、パスもフラグメントも書き換えない。
+     * http(s) でなければ null。
+     */
+    static String viewUrl(String raw) {
+        if (raw == null) return null;
+        String t = raw.trim();
+        String lower = t.toLowerCase(Locale.US);
+        if (!(lower.startsWith("https://") || lower.startsWith("http://"))) return null;
+        if (t.length() < "http://".length() + 1) return null;
+        return t;
+    }
+
+    /** http(s) でないときは null。共有判定用にフラグメントだけ外す。開き先のURLは viewUrl を使う。 */
     static Plan plan(String raw) {
         if (raw == null) return null;
         String t = raw.trim();
