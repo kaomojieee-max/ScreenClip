@@ -207,20 +207,28 @@ final class SectionPages {
         int[] a = new int[w];
         int[] b = new int[w];
         for (int k = 1; k <= max; k++) {
-            if (!insetMatches(frame, strip, frameIsAbove, w, k, 0, step, a, b)) break;
+            if (!overlapAligned(frame, strip, frameIsAbove, w, k, 0, step, a, b)) break;
+            if (k > 1 && !overlapAligned(frame, strip, frameIsAbove, w, k, k - 1, step, a, b)) break;
             best = k;
         }
         return best;
     }
 
-    /** 端の1行ではなく、重なりの内側の行が合うか。 */
-    private static boolean insetMatches(Bitmap frame, Bitmap strip, boolean frameIsAbove,
-                                        int w, int overlap, int inset, int step, int[] a, int[] b) {
-        int depth = overlap - inset;
-        if (depth < 1) depth = overlap;
-        if (depth < 1) return false;
-        int frameY = frameIsAbove ? frame.getHeight() - depth : depth - 1;
-        int stripY = frameIsAbove ? depth - 1 : strip.getHeight() - depth;
+    /**
+     * 重なりが k 行のとき、その中の i 行目どうしを比べる。
+     * 上の画像の下から k 行目が、下の画像の上から i 行目に対応する。
+     */
+    private static boolean overlapAligned(Bitmap frame, Bitmap strip, boolean frameIsAbove,
+                                          int w, int overlap, int index, int step, int[] a, int[] b) {
+        int frameY;
+        int stripY;
+        if (frameIsAbove) {
+            frameY = frame.getHeight() - overlap + index;
+            stripY = index;
+        } else {
+            frameY = index;
+            stripY = strip.getHeight() - overlap + index;
+        }
         if (frameY < 0 || stripY < 0 || frameY >= frame.getHeight() || stripY >= strip.getHeight()) {
             return false;
         }

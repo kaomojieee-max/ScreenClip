@@ -2198,8 +2198,12 @@ public class ClipService extends AccessibilityService
         Bitmap prev = pageShots[slot];
         if (prev == null) {
             pageShots[slot] = copy;
-            if (pageHow != null && slot < pageHow.length && how != 0) pageHow[slot] = how;
+            if (pageHow != null && slot < pageHow.length) pageHow[slot] = how;
             return;
+        }
+        if (pageHow != null && slot < pageHow.length) {
+            if (how != 1) pageHow[slot] = 0;
+            else if (pageHow[slot] != 2) pageHow[slot] = 1;
         }
         Bitmap top = prepend ? copy : prev;
         Bitmap bottom = prepend ? prev : copy;
@@ -2213,7 +2217,6 @@ public class ClipService extends AccessibilityService
         if (prev != merged) prev.recycle();
         if (copy != merged && !copy.isRecycled()) copy.recycle();
         pageShots[slot] = merged;
-        if (pageHow != null && slot < pageHow.length && how != 0) pageHow[slot] = how;
     }
 
     /** 下の画面の、上の画面に無い行だけを足す。 */
@@ -2584,6 +2587,7 @@ public class ClipService extends AccessibilityService
         StitchMath.Edge edge = openDown
                 ? SectionPages.pageEdge(sectionPrev, earlier)
                 : SectionPages.pageEdge(earlier, sectionPrev);
+        int minSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 12 / 100);
         if (!edge.matched && openDown) {
             StitchMath.Edge joint = SectionPages.junction(earlier, sectionPrev);
             if (joint.matched && joint.dy > 4 && joint.dy < earlier.getHeight()) {
@@ -2597,9 +2601,27 @@ public class ClipService extends AccessibilityService
                 stepOpen(token);
                 return;
             }
+            if (joint.apart && gestureSpan <= minSpan) {
+                commitUnsaved(sectionPrev, pageLowerIsEnd, false);
+                pageLowerIsEnd = false;
+                holdPrev(earlier);
+                stepFailures = 0;
+                gestureSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 35 / 100);
+                stepOpen(token);
+                return;
+            }
         } else if (!edge.matched) {
             StitchMath.Edge joint = SectionPages.junction(sectionPrev, earlier);
             if (joint.matched && joint.dy > 4 && joint.dy < h) edge = joint;
+            else if (joint.apart && gestureSpan <= minSpan) {
+                commitUnsaved(sectionPrev, pageLowerIsEnd, true);
+                pageLowerIsEnd = false;
+                holdPrev(earlier);
+                stepFailures = 0;
+                gestureSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 35 / 100);
+                stepOpen(token);
+                return;
+            }
         }
         if (edge.matched && edge.dy > 4 && edge.dy < h) {
             commitPageJoin(sectionPrev, edge.dy, true, pageLowerIsEnd);
@@ -2610,7 +2632,6 @@ public class ClipService extends AccessibilityService
             stepOpen(token);
             return;
         }
-        int minSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 12 / 100);
         earlier.recycle();
         stepFailures++;
         int tried = gestureSpan;
