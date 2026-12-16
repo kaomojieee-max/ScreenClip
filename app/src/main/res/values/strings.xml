@@ -54,9 +54,9 @@
     <string name="dismiss_desc">ここにドロップすると終了</string>
     <string name="toast_range_start">範囲の開始位置をタップしてください</string>
     <string name="toast_range_tap_start">画面の上で、範囲の開始位置をタップしてください</string>
-    <string name="toast_range_tap_end">終了位置をタップしてください。指を動かすと、ページが一緒に動きます</string>
+    <string name="toast_range_tap_end">終了位置をタップしてください。指を離すと、その動きでページが動きます</string>
     <string name="range_hint_start">開始位置をタップ</string>
-    <string name="range_hint_end">終了位置をタップ（指に合わせてスクロール）</string>
+    <string name="range_hint_end">終了位置をタップ（離すとスクロール）</string>
     <string name="toast_range_stitching">画像をつないでいます</string>
     <string name="toast_range_empty">範囲の画像を作れませんでした</string>
     <string name="toast_range_shot_fail">範囲の画像を撮れませんでした（%1$d）。終了位置をもう一度タップしてください</string>

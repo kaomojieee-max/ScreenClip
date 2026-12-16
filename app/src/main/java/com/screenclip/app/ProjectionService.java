@@ -91,6 +91,9 @@ public class ProjectionService extends Service {
     private boolean watchContent;
     private int[] baselineSig;
     private boolean contentChanged;
+    /** 線を消しているあいだに届いた画面だけを、終了コマとして保存してよい。 */
+    private volatile boolean captureClean;
+    private boolean heldClean;
 
     static void setListener(Listener l) {
         listener = l;
@@ -138,6 +141,21 @@ public class ProjectionService extends Service {
         ProjectionService s = instance;
         if (s == null) return false;
         return s.flushHeld();
+    }
+
+    /** 線が写っていないと分かっている画面だけ保存する。線が見えている画面は捨てる。 */
+    static boolean saveHeldIfClean() {
+        ProjectionService s = instance;
+        if (s == null) return false;
+        synchronized (LOCK) {
+            if (!s.heldClean) return false;
+        }
+        return s.flushHeld();
+    }
+
+    static void setCaptureClean(boolean clean) {
+        ProjectionService s = instance;
+        if (s != null) s.captureClean = clean;
     }
 
     /** このあと届く画面が、呼び出し時点と違えば contentDidChange が true。 */
@@ -327,6 +345,8 @@ public class ProjectionService extends Service {
             watchContent = false;
             baselineSig = null;
             contentChanged = false;
+            captureClean = false;
+            heldClean = false;
         }
         return true;
     }
@@ -355,10 +375,12 @@ public class ProjectionService extends Service {
         Bitmap copy = src.copy(Bitmap.Config.ARGB_8888, false);
         if (copy == null) return;
         int[] sig = signature(copy);
+        boolean clean = captureClean;
         synchronized (LOCK) {
             if (held != null) held.recycle();
             held = copy;
             heldAt = SystemClock.uptimeMillis();
+            heldClean = clean;
             if (watchContent && baselineSig == null) baselineSig = sig;
             else if (watchContent && differs(baselineSig, sig)) contentChanged = true;
         }
