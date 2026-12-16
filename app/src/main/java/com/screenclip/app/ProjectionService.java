@@ -153,6 +153,16 @@ public class ProjectionService extends Service {
         return s.flushHeld();
     }
 
+    /**
+     * 開始の緑線が写っていなければ保存する。
+     * 線を描いたあとのバッファは、開始コマにしない。
+     */
+    static boolean saveHeldWithoutStartLine(int screenY, int screenH) {
+        ProjectionService s = instance;
+        if (s == null) return false;
+        return s.flushHeldIfNoStartLine(screenY, screenH);
+    }
+
     static void setCaptureClean(boolean clean) {
         ProjectionService s = instance;
         if (s != null) s.captureClean = clean;
@@ -403,6 +413,52 @@ public class ProjectionService extends Service {
             }
         }
         return wrote;
+    }
+
+    private boolean flushHeldIfNoStartLine(int screenY, int screenH) {
+        Bitmap copy;
+        long at;
+        synchronized (LOCK) {
+            if (!recording || held == null || heldAt == 0 || heldAt == heldFlushedAt) return false;
+            if (showsStartLine(held, screenY, screenH > 0 ? screenH : this.screenH)) return false;
+            copy = held.copy(Bitmap.Config.ARGB_8888, false);
+            at = heldAt;
+        }
+        if (copy == null) return false;
+        boolean wrote = writeShot(copy, true, true);
+        copy.recycle();
+        if (wrote) {
+            synchronized (LOCK) {
+                heldFlushedAt = at;
+            }
+        }
+        return wrote;
+    }
+
+    /** 開始マーカーの緑（#2E7D32）が、その高さに横一線で入っている。 */
+    private static boolean showsStartLine(Bitmap bmp, int screenY, int screenH) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= 1 || h <= 1 || screenY < 0) return false;
+        int y = screenH > 0 ? screenY * h / screenH : screenY;
+        int samples = 0;
+        int hits = 0;
+        for (int dy = -2; dy <= 2; dy++) {
+            int row = y + dy;
+            if (row < 0 || row >= h) continue;
+            for (int x = w / 12; x < w - w / 12; x += Math.max(1, w / 24)) {
+                int p = bmp.getPixel(x, row);
+                int r = (p >> 16) & 255;
+                int g = (p >> 8) & 255;
+                int b = p & 255;
+                samples++;
+                if (Math.abs(r - 0x2E) < 40 && Math.abs(g - 0x7D) < 40 && Math.abs(b - 0x32) < 40
+                        && g > r && g > b) {
+                    hits++;
+                }
+            }
+        }
+        return samples > 0 && hits * 100 / samples >= 35;
     }
 
     private boolean writeShot(Bitmap bmp, boolean clean, boolean force) {

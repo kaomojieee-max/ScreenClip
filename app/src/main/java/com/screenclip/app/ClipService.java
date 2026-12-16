@@ -120,10 +120,9 @@ public class ClipService extends AccessibilityService
     private boolean limitStop;
     private boolean following;
     private boolean followLifted;
-    private int followGen;
+    private boolean needStartFrame;
     private int scrollEndGen;
     private int startHoldToken;
-    private long lastFollowEventAt;
     private float followX;
     private float followY;
     private float followPrevX;
@@ -866,6 +865,9 @@ public class ClipService extends AccessibilityService
         rangeStartY = -1;
         rangeEndY = -1;
         limitStop = false;
+        following = false;
+        followLifted = false;
+        needStartFrame = false;
         rangeScreenH = Math.max(1, screenBounds().height());
         clearRangeFrames();
         if (!ProjectionService.startRecording(new File(getCacheDir(), "range"))) {
@@ -886,6 +888,7 @@ public class ClipService extends AccessibilityService
         if (rangePhase == RANGE_START) {
             // 線を描く前の画面を残す。無ければ、スクロールが始まる前の次の画面を待つ。線は消さない。
             boolean saved = ProjectionService.saveHeldFrame();
+            needStartFrame = !saved;
             rangeStartY = y;
             if (marks != null) marks.setStart(y);
             setRangePhase(RANGE_END);
@@ -1122,11 +1125,18 @@ public class ClipService extends AccessibilityService
         if (button != null) button.setAlpha(savedButtonAlpha > 0f ? savedButtonAlpha : 1f);
     }
 
-    /** 開始タップの時点で画面がまだ無いとき、スクロール前に届いた次の1枚を残す。 */
+    /**
+     * 開始線を描く前の画面がまだ無いとき、線が写っていないコマだけを待つ。
+     * 線が入った画面は開始コマにしない。スクロールでページが動く前の、線を消した画面も使う。
+     */
     private void pollStartHold(int gen, int token, int tries) {
-        if (gen != rangeGen || token != startHoldToken || following || followLifted) return;
-        if (ProjectionService.heldTime() > 0 && ProjectionService.saveHeldFrame()) return;
-        if (tries < 12) main.postDelayed(() -> pollStartHold(gen, token, tries + 1), 40);
+        if (gen != rangeGen || token != startHoldToken || !needStartFrame) return;
+        if (ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
+            needStartFrame = false;
+            return;
+        }
+        if (followLifted) return;
+        if (tries < 25) main.postDelayed(() -> pollStartHold(gen, token, tries + 1), 40);
     }
 
     private void takeRangeShot(boolean required, int gen) {
@@ -1377,7 +1387,6 @@ public class ClipService extends AccessibilityService
         rangeShotBusy = false;
         following = false;
         followLifted = true;
-        followGen++;
         scrollEndGen++;
         startHoldToken++;
         limitStop = false;
@@ -1459,33 +1468,18 @@ public class ClipService extends AccessibilityService
         }
         following = true;
         followLifted = false;
-        startHoldToken++;
-        final int gen = ++followGen;
         followX = x;
         followY = y;
         followPrevX = x;
         followPrevY = y;
         followDownAt = SystemClock.uptimeMillis();
         followPrevAt = followDownAt;
-        lastFollowEventAt = followDownAt;
         followPts.clear();
         followPts.add(x);
         followPts.add(y);
         rangeShotBusy = true;
-        // 指が乗っているあいだはタッチ可のままにする。不可にすると MOVE/UP が落ちることがある。
+        // 指が止まっていても MOVE は来ない。離すまで経路だけ覚え、窓はタッチ可のままにする。
         concealVisuals();
-        main.postDelayed(() -> watchFollow(gen), 250);
-    }
-
-    /** MOVE/UP が来なくなったら、スクロールを終えて窓をタッチ可に戻す。 */
-    private void watchFollow(int gen) {
-        if (gen != followGen || !following) return;
-        long quiet = SystemClock.uptimeMillis() - lastFollowEventAt;
-        if (quiet < 250) {
-            main.postDelayed(() -> watchFollow(gen), 250 - quiet);
-            return;
-        }
-        finishFollow(followX, followY, SystemClock.uptimeMillis());
     }
 
     private void extendFollow(float x, float y, long eventTime) {
@@ -1497,7 +1491,6 @@ public class ClipService extends AccessibilityService
         followPrevX = followX;
         followPrevY = followY;
         followPrevAt = now;
-        lastFollowEventAt = now;
         followX = x;
         followY = y;
     }
@@ -1510,7 +1503,6 @@ public class ClipService extends AccessibilityService
         if (followLifted) return;
         following = false;
         followLifted = true;
-        followGen++;
         followX = x;
         followY = y;
         long now = eventTime > 0 ? eventTime : SystemClock.uptimeMillis();
@@ -1525,11 +1517,25 @@ public class ClipService extends AccessibilityService
                 followPts.add(y + vy / speed * extra);
             }
         }
-        ProjectionService.saveHeldIfClean();
+        final long fingerMs = Math.max(200L, now - followDownAt);
+        final int gen = rangeGen;
+        // 指は離れている。線を消した画面が届いてから送り、開始線は焼き込まない。
+        main.postDelayed(() -> sendRecordedPath(gen, fingerMs), 80);
+    }
+
+    private void sendRecordedPath(int gen, long fingerMs) {
+        if (gen != rangeGen || !rangeMode || stitching) {
+            rangeShotBusy = false;
+            setMarkTouchable(true);
+            return;
+        }
+        if (needStartFrame && ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
+            needStartFrame = false;
+        }
         setMarkTouchable(false);
         ProjectionService.watchForChange();
         ProjectionService.setAcceptFrames(true);
-        long dur = replayPath(followPts, Math.max(200L, now - followDownAt));
+        long dur = replayPath(followPts, fingerMs);
         final int endGen = ++scrollEndGen;
         main.postDelayed(() -> {
             if (endGen == scrollEndGen) endScrollCapture();
@@ -1672,6 +1678,10 @@ public class ClipService extends AccessibilityService
         rangeShotBusy = false;
         limitStop = false;
         rangeScrolled = false;
+        following = false;
+        followLifted = false;
+        needStartFrame = false;
+        startHoldToken++;
         rangeStartY = -1;
         rangeEndY = -1;
         wantEndShot = false;
