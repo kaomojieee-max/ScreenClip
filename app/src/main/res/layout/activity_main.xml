@@ -64,10 +64,32 @@
             android:textSize="17sp"
             android:textStyle="bold" />
 
-        <TextView
+        <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="8dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/send_mode_row"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/send_mode_help"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:lineSpacingExtra="3dp"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/url_help"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:text="@string/url_help"
             android:textSize="13sp" />
 
@@ -82,6 +104,7 @@
             android:singleLine="true" />
 
         <LinearLayout
+            android:id="@+id/url_actions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
@@ -136,7 +159,7 @@
         <FrameLayout
             android:id="@+id/preview_frame"
             android:layout_width="match_parent"
-            android:layout_height="140dp"
+            android:layout_height="168dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_preview">
 
@@ -173,6 +196,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:id="@+id/look_size"
             android:text="@string/look_size"
             android:textSize="14sp" />
 
@@ -186,6 +210,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:id="@+id/look_alpha"
             android:text="@string/look_alpha"
             android:textSize="14sp" />
 

@@ -139,4 +139,118 @@ final class ScrollAlign {
         }
         return n == 0 ? 255 : (int) (sum / n);
     }
+
+    /**
+     * 新しい画面の内容が、前の画面から何ピクセル上へ動いたか。
+     * 正なら下方向へスクロール（下に新しい部分）、負なら逆。
+     * ボタンが写っている行は比較から外す。
+     */
+    static final class Shift {
+        final int dy;
+        final boolean unchanged;
+        final boolean confident;
+        final int headerPx;
+        final int footerPx;
+
+        Shift(int dy, boolean unchanged, boolean confident, int headerPx, int footerPx) {
+            this.dy = dy;
+            this.unchanged = unchanged;
+            this.confident = confident;
+            this.headerPx = headerPx;
+            this.footerPx = footerPx;
+        }
+    }
+
+    static Shift findShift(byte[] prev, byte[] next, int cols, int rows, int stepY,
+                           int buttonTopPx, int buttonBottomPx) {
+        int headerRows = fixedRunBytes(prev, next, cols, rows, true);
+        int footerRows = fixedRunBytes(prev, next, cols, rows, false);
+        if (rows - headerRows - footerRows < rows * 0.35f) {
+            headerRows = Math.round(rows * 0.06f);
+            footerRows = Math.round(rows * 0.05f);
+        }
+        int top = headerRows;
+        int bottom = Math.max(top + 4, rows - footerRows);
+        int btnTop = buttonBottomPx > buttonTopPx ? buttonTopPx / stepY : -1;
+        int btnBot = buttonBottomPx > buttonTopPx ? (buttonBottomPx + stepY - 1) / stepY : -1;
+
+        int same = scoreAt(prev, next, cols, top, bottom, 0, btnTop, btnBot);
+        int maxShift = Math.max(1, (int) ((bottom - top) * 0.85f));
+        int bestShift = 0;
+        int bestScore = same;
+        int coarse = (bottom - top) > 90 ? 2 : 1;
+        for (int shift = -maxShift; shift <= maxShift; shift += coarse) {
+            if (shift == 0) continue;
+            int score = scoreAt(prev, next, cols, top, bottom, shift, btnTop, btnBot);
+            if (score < bestScore) {
+                bestScore = score;
+                bestShift = shift;
+            }
+        }
+        if (bestShift != 0 && coarse > 1) {
+            int from = Math.max(-maxShift, bestShift - coarse);
+            int to = Math.min(maxShift, bestShift + coarse);
+            for (int shift = from; shift <= to; shift++) {
+                if (shift == 0) continue;
+                int score = scoreAt(prev, next, cols, top, bottom, shift, btnTop, btnBot);
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestShift = shift;
+                }
+            }
+        }
+        boolean unchanged = Math.abs(bestShift) <= 1 && same <= IDENTICAL;
+        boolean confident = !unchanged && bestShift != 0 && bestScore <= MATCH;
+        return new Shift(bestShift * stepY, unchanged, confident,
+                headerRows * stepY, footerRows * stepY);
+    }
+
+    /** prev[y+shift] と next[y] の平均差。ボタン行は無視。 */
+    private static int scoreAt(byte[] prev, byte[] next, int cols, int top, int bottom,
+                               int shift, int btnTop, int btnBot) {
+        int y0 = top;
+        int y1 = bottom;
+        if (shift > 0) y1 = bottom - shift;
+        else if (shift < 0) y0 = top - shift;
+        int nRows = y1 - y0;
+        if (nRows < 4) return 255;
+        long sum = 0;
+        int n = 0;
+        for (int r = 0; r < nRows; r++) {
+            int ya = y0 + shift + r;
+            int yb = y0 + r;
+            if (inBand(ya, btnTop, btnBot) || inBand(yb, btnTop, btnBot)) continue;
+            int ia = ya * cols;
+            int ib = yb * cols;
+            for (int c = 0; c < cols; c++) {
+                sum += Math.abs((prev[ia + c] & 0xff) - (next[ib + c] & 0xff));
+                n++;
+            }
+        }
+        return n < cols * 3 ? 255 : (int) (sum / n);
+    }
+
+    private static boolean inBand(int y, int top, int bottom) {
+        return top >= 0 && y >= top && y < bottom;
+    }
+
+    private static int fixedRunBytes(byte[] prev, byte[] next, int cols, int rows, boolean top) {
+        int max = Math.max(1, rows / 5);
+        int matched = 0;
+        for (int i = 0; i < max; i++) {
+            int y = top ? i : rows - 1 - i;
+            if (rowDiffBytes(prev, next, cols, y) > FIXED_ROW) break;
+            matched++;
+        }
+        return matched >= 2 ? matched : 0;
+    }
+
+    private static int rowDiffBytes(byte[] a, byte[] b, int cols, int y) {
+        long sum = 0;
+        int ia = y * cols;
+        for (int c = 0; c < cols; c++) {
+            sum += Math.abs((a[ia + c] & 0xff) - (b[ia + c] & 0xff));
+        }
+        return (int) (sum / cols);
+    }
 }
