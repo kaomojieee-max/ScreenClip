@@ -312,9 +312,21 @@ final class StitchMath {
         Band line = searchBand(upper, lower, w, h, 0, 1, x0, x1, step);
         if (line.contrast < 8) line = searchBand(upper, lower, w, h, 1, 1, x0, x1, step);
         if (line.contrast < 8) return new Edge(0, false, false);
-        if (line.mad <= 8 && line.dy > 0 && line.dy < h) return new Edge(line.dy, true, false);
-        if (line.mad >= 24 && line.mad < 200) return new Edge(0, false, true);
+        // 255 は、同じような行が別の場所にもある。重なりの位置にはしない。
+        if (line.mad >= 200) return new Edge(0, false, false);
+        if (line.mad <= 8 && line.dy > 0 && line.dy < h && agrees(upper, lower, w, h, line.dy, x0, x1, step)) {
+            return new Edge(line.dy, true, false);
+        }
+        if (line.mad >= 24) return new Edge(0, false, true);
         return new Edge(0, false, false);
+    }
+
+    /** 先頭行のずれで、少し下の行も同じだけずれているか。繰り返す行の別位置を捨てる。 */
+    private static boolean agrees(int[] upper, int[] lower, int w, int h, int dy, int x0, int x1, int step) {
+        int y = Math.min(12, h / 8);
+        if (y < 1 || y + dy >= h) return true;
+        double mad = bandMad(lower, w, y, upper, w, y + dy, 1, x0, x1, step);
+        return mad <= 10;
     }
 
     private static int rowContrast(int[] img, int w, int y, int x0, int x1, int step) {

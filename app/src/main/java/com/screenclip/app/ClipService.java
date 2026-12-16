@@ -172,6 +172,8 @@ public class ClipService extends AccessibilityService
     private boolean[] routeCaptured = new boolean[0];
     /** 開始より後の各ページの画面。印ではなく、そのページの画像。 */
     private Bitmap[] pageShots;
+    /** 1 は重なりを測って閉じた。2 は上端の行が隣に無いと確かめて閉じた。 */
+    private int[] pageHow;
     private int routePos;
     private int scrollAtStart = -1;
     private int scrollAtEnd = -1;
@@ -1821,6 +1823,7 @@ public class ClipService extends AccessibilityService
         pageRoute = new int[0];
         routeCaptured = new boolean[0];
         pageShots = null;
+        pageHow = null;
         main.postDelayed(() -> {
             if (token != sectionToken || !rangeMode) return;
             sectionEndBmp = ProjectionService.copyHeld();
@@ -1957,6 +1960,7 @@ public class ClipService extends AccessibilityService
         pageRoute = pages;
         routeCaptured = new boolean[pages.length];
         pageShots = new Bitmap[pages.length];
+        pageHow = new int[pages.length];
         routePos = pages.length - 1;
         pageHeld = scrollAtEnd;
         pageStep = scrollAtEnd > scrollAtStart ? -1 : scrollAtEnd < scrollAtStart ? 1 : 0;
@@ -2082,6 +2086,61 @@ public class ClipService extends AccessibilityService
         scrollBy(pageStep <= 0, gestureSpan, () -> missPage(token));
     }
 
+    /**
+     * 隣り合うページの境目を確かめる。
+     * 重ならないと閉じたのに境が同じなら、保存しない。
+     * 重なりを測って閉じたのに境が残っていれば、その行を下のページから外す。
+     * @return 境が矛盾しているとき false
+     */
+    private boolean trimPageSeams() {
+        if (pageShots == null || pageHow == null) return true;
+        if (!coverDown && pageShots.length > 0 && pageShots[0] != null && sectionStartBmp != null) {
+            int shared = SectionPages.sharedEdge(sectionStartBmp, pageShots[0], true);
+            if (!dropSharedTop(0, shared)) return false;
+        }
+        if (coverDown && pageShots.length > 0 && pageShots[0] != null && sectionStartBmp != null) {
+            int h = sectionStartBmp.getHeight();
+            int tap = rangeScreenH <= 0 ? rangeStartY : rangeStartY * h / Math.max(1, rangeScreenH);
+            tap = Math.max(1, Math.min(tap, h));
+            Bitmap cap = SectionPages.crop(sectionStartBmp, 0, tap);
+            int shared = SectionPages.sharedEdge(pageShots[0], cap, true);
+            cap.recycle();
+            if (shared > 0) {
+                Bitmap old = pageShots[0];
+                if (shared >= old.getHeight()) return false;
+                pageShots[0] = SectionPages.crop(old, 0, old.getHeight() - shared);
+                if (old != pageShots[0]) old.recycle();
+            }
+        }
+        int n = Math.min(pageShots.length, pageHow.length);
+        for (int i = 1; i < n; i++) {
+            Bitmap upper = coverDown ? pageShots[i] : pageShots[i - 1];
+            Bitmap lower = coverDown ? pageShots[i - 1] : pageShots[i];
+            int how = coverDown ? pageHow[i - 1] : pageHow[i];
+            if (upper == null || lower == null || how == 0) continue;
+            int shared = SectionPages.sharedEdge(upper, lower, true);
+            if (shared >= lower.getHeight()) return false;
+            if (how == 2 && shared >= 4) return false;
+            if (how == 1 && shared > 0) {
+                int slot = coverDown ? i - 1 : i;
+                if (!dropSharedTop(slot, shared)) return false;
+            }
+        }
+        return true;
+    }
+
+    /** 下のページの上端から、上のページと重なっている行を外す。全部重なるなら false。 */
+    private boolean dropSharedTop(int slot, int shared) {
+        if (pageShots == null || slot < 0 || slot >= pageShots.length) return true;
+        Bitmap lower = pageShots[slot];
+        if (lower == null || shared <= 0) return true;
+        if (shared >= lower.getHeight()) return false;
+        Bitmap trimmed = SectionPages.crop(lower, shared, lower.getHeight());
+        pageShots[slot] = trimmed;
+        if (lower != trimmed && !lower.isRecycled()) lower.recycle();
+        return true;
+    }
+
     /** いまのページの内容を、経路のそのページとして残す。 */
     private void markPageHeld() {
         if (pageRoute == null || routeCaptured == null) return;
@@ -2098,12 +2157,13 @@ public class ClipService extends AccessibilityService
         for (int i = 1; i < n; i++) {
             Bitmap shot = pageShots[i];
             if (shot == null || shot.isRecycled() || shot.getHeight() < 1) return false;
+            if (pageHow == null || i >= pageHow.length || pageHow[i] == 0) return false;
         }
         return true;
     }
 
     /** 指定したページの分として、切った画像を上から下へ残す。 */
-    private void putPagePiece(int page, Bitmap crop, boolean prepend) {
+    private void putPagePiece(int page, Bitmap crop, boolean prepend, int how) {
         if (scrollKind != SectionGrid.PAGE || crop == null || pageShots == null || pageRoute == null) return;
         int slot = -1;
         for (int i = 0; i < pageRoute.length; i++) {
@@ -2118,6 +2178,7 @@ public class ClipService extends AccessibilityService
         Bitmap prev = pageShots[slot];
         if (prev == null) {
             pageShots[slot] = copy;
+            if (pageHow != null && slot < pageHow.length && how != 0) pageHow[slot] = how;
             return;
         }
         Bitmap top = prepend ? copy : prev;
@@ -2132,6 +2193,7 @@ public class ClipService extends AccessibilityService
         if (prev != merged) prev.recycle();
         if (copy != merged && !copy.isRecycled()) copy.recycle();
         pageShots[slot] = merged;
+        if (pageHow != null && slot < pageHow.length && how != 0) pageHow[slot] = how;
     }
 
     /** 下の画面の、上の画面に無い行だけを足す。 */
@@ -2141,9 +2203,10 @@ public class ClipService extends AccessibilityService
         int top = Math.max(0, h - dy);
         int bot = h;
         if (bot - top < 1) return;
+        if (coverDown && page == scrollAtStart) return;
         Bitmap crop = SectionPages.crop(lower, top, bot);
         sectionStrips.add(crop);
-        putPagePiece(page, crop, false);
+        putPagePiece(page, crop, false, 1);
     }
 
     /** 離れたページの、まだ足していない残りを1回だけ残して次へ進む。 */
@@ -2179,7 +2242,7 @@ public class ClipService extends AccessibilityService
         Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
         if (prepend) sectionStrips.add(0, crop);
         else sectionStrips.add(crop);
-        putPagePiece(pageHeld, crop, prepend);
+        putPagePiece(pageHeld, crop, prepend, 2);
         savedFromRow = Math.min(savedFromRow, rows[0]);
     }
 
@@ -2224,7 +2287,7 @@ public class ClipService extends AccessibilityService
         boolean prepend = !(lowerIsEnd || pageStep > 0);
         if (prepend) sectionStrips.add(0, crop);
         else sectionStrips.add(crop);
-        putPagePiece(pageHeld, crop, prepend);
+        putPagePiece(pageHeld, crop, prepend, 1);
         savedFromRow = Math.min(savedFromRow, top);
         return true;
     }
@@ -2255,6 +2318,7 @@ public class ClipService extends AccessibilityService
             int[] rows = SectionSpan.joinedRows(h, rel.dy, true, lowerIsEnd ? frameEndY(h) : h, lowerIsEnd);
             if (rows != null && rows[1] > rows[0]) {
                 Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
+                putPagePiece(scrollAtStart, crop, true, 1);
                 if (lowerIsEnd) sectionStrips.add(crop);
                 else sectionStrips.add(0, crop);
             }
@@ -2645,6 +2709,10 @@ public class ClipService extends AccessibilityService
                 : rangeEndY * sectionStartBmp.getHeight() / Math.max(1, rangeScreenH);
         final java.util.ArrayList<Bitmap> strips = new java.util.ArrayList<>();
         if (scrollKind == SectionGrid.PAGE && pageShots != null && pageRoute.length > 1) {
+            if (!trimPageSeams()) {
+                abandonSection(token);
+                return;
+            }
             if (coverDown) {
                 for (int i = pageShots.length - 1; i >= 0; i--) {
                     if (pageShots[i] != null) strips.add(pageShots[i]);
@@ -2665,6 +2733,7 @@ public class ClipService extends AccessibilityService
             }
             sectionStrips.clear();
             pageShots = null;
+            pageHow = null;
         } else {
             strips.addAll(sectionStrips);
             sectionStrips.clear();
