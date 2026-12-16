@@ -58,6 +58,11 @@ public class SectionGridTest {
         expect(pieces.length == 2 && pieces[0][0] == 40 && pieces[0][1] == 100
                         && pieces[1][0] == 100 && pieces[1][1] == 220,
                 "a captured span is cut on the remembered edges");
+        int[] filled = new int[]{0, 100};
+        int[][] first = SectionGrid.takeUncovered(edges, filled, 40, 220);
+        expect(first.length == 2 && filled[0] == 100 && filled[1] == 220, "a section is filled up to its edge");
+        int[][] again = SectionGrid.takeUncovered(edges, filled, 40, 220);
+        expect(again.length == 0, "a section already in the image is not added again");
 
         int rawH = 50 * h;
         int[] fitted = SectionGrid.fitCanvas(640, rawH, SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);

@@ -128,6 +128,54 @@ final class SectionGrid {
         return new int[]{top, keepBot};
     }
 
+    /** 二つの境目を、重複なく昇順にまとめる。 */
+    static int[] mergeEdges(int[] left, int[] right) {
+        int n = (left == null ? 0 : left.length) + (right == null ? 0 : right.length);
+        if (n == 0) return new int[0];
+        int[] raw = new int[n];
+        int count = 0;
+        if (left != null) {
+            for (int edge : left) raw[count++] = edge;
+        }
+        if (right != null) {
+            for (int edge : right) raw[count++] = edge;
+        }
+        java.util.Arrays.sort(raw, 0, count);
+        int w = 0;
+        for (int i = 0; i < count; i++) {
+            if (w > 0 && raw[i] == raw[w - 1]) continue;
+            raw[w++] = raw[i];
+        }
+        int[] edges = new int[w];
+        System.arraycopy(raw, 0, edges, 0, w);
+        return edges;
+    }
+
+    /**
+     * まだ覆っていない区間だけを返す。返した範囲は filledTo に足す。
+     * 同じ区間は二度返さない。
+     */
+    static int[][] takeUncovered(int[] edges, int[] filledTo, int docFrom, int docTo) {
+        if (docTo - docFrom < 1) return new int[0][];
+        if (edges == null || edges.length < 2 || filledTo == null) {
+            return new int[][]{new int[]{docFrom, docTo}};
+        }
+        int slots = Math.min(edges.length - 1, filledTo.length);
+        int[][] tmp = new int[slots][];
+        int n = 0;
+        for (int i = 0; i < slots; i++) {
+            int start = Math.max(edges[i], filledTo[i]);
+            int a = Math.max(docFrom, start);
+            int b = Math.min(docTo, edges[i + 1]);
+            if (b - a < 1) continue;
+            tmp[n++] = new int[]{a, b};
+            filledTo[i] = b;
+        }
+        int[][] out = new int[n][];
+        System.arraycopy(tmp, 0, out, 0, n);
+        return out;
+    }
+
     /**
      * [docFrom, docTo) を、覚えた境目で分ける。境目のあいだは捨てない。
      * 境目が無ければ、その範囲を1枚にする。

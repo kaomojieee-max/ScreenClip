@@ -261,6 +261,93 @@ final class StitchMath {
         return new Edge(0, false, false);
     }
 
+    /**
+     * lower の下側で、upper に無い行数。
+     * 行が upper のどこにも無いときは apart。白い行では apart にしない。
+     */
+    static Edge exclusiveBottom(int[] lower, int[] upper, int w, int h) {
+        if (lower == null || upper == null || w < 8 || h < 40) return new Edge(0, false, false);
+        int x0 = w / 8;
+        int x1 = Math.max(x0 + 1, w - w / 8);
+        int step = Math.max(1, (x1 - x0) / 16);
+        int probes = 0;
+        int misses = 0;
+        int agree = 0;
+        int dyVote = -1;
+        for (int i = 1; i <= 10; i++) {
+            int y = h * i / 12;
+            if (y < 0 || y >= h || rowContrast(lower, w, y, x0, x1, step) < 8) continue;
+            probes++;
+            int found = findRow(lower, y, upper, w, h, x0, x1, step);
+            if (found < 0) {
+                misses++;
+                continue;
+            }
+            int dy = found - y;
+            if (dy <= 4 || dy >= h) {
+                misses++;
+                continue;
+            }
+            if (dyVote < 0) {
+                dyVote = dy;
+                agree = 1;
+            } else if (Math.abs(dy - dyVote) <= 2) {
+                agree++;
+            }
+        }
+        if (probes >= 4 && misses == probes) return new Edge(0, false, true);
+        if (agree >= 3 && dyVote > 4 && dyVote < h) return new Edge(dyVote, true, false);
+        return new Edge(0, false, false);
+    }
+
+    private static int rowContrast(int[] img, int w, int y, int x0, int x1, int step) {
+        int min = 255;
+        int max = 0;
+        int row = y * w;
+        for (int x = x0; x < x1; x += step) {
+            int v = lum(img[row + x]);
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+        return max - min;
+    }
+
+    private static int findRow(int[] needle, int ny, int[] hay, int w, int h, int x0, int x1, int step) {
+        double best = 1e9;
+        int bestY = -1;
+        int coarse = Math.max(2, h / 160);
+        for (int y = 0; y < h; y += coarse) {
+            double mad = rowMadAt(needle, ny, hay, y, w, x0, x1, step);
+            if (mad < best) {
+                best = mad;
+                bestY = y;
+            }
+        }
+        if (bestY < 0 || best > 18) return -1;
+        int from = Math.max(0, bestY - coarse);
+        int to = Math.min(h - 1, bestY + coarse);
+        for (int y = from; y <= to; y++) {
+            double mad = rowMadAt(needle, ny, hay, y, w, x0, x1, step);
+            if (mad < best) {
+                best = mad;
+                bestY = y;
+            }
+        }
+        return best <= 10 ? bestY : -1;
+    }
+
+    private static double rowMadAt(int[] a, int ay, int[] b, int by, int w, int x0, int x1, int step) {
+        int ra = ay * w;
+        int rb = by * w;
+        long sum = 0;
+        int n = 0;
+        for (int x = x0; x < x1; x += step) {
+            sum += Math.abs(lum(a[ra + x]) - lum(b[rb + x]));
+            n++;
+        }
+        return n == 0 ? 255 : sum / (double) n;
+    }
+
     private static final class Band {
         final int dy;
         final double mad;

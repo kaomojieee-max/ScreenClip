@@ -31,7 +31,32 @@ public class EdgeSeamTest {
         for (int i = 0; i < blank.length; i++) blank[i] = white;
         StitchMath.Edge flat = StitchMath.edge(blank, blank, w, h);
         expect(!flat.apart && !flat.matched, "a blank screen is not proof of a gap");
+
+        int[] upperTex = textured(w, h, 0);
+        int[] lowerTex = textured(w, h, 30);
+        StitchMath.Edge off = StitchMath.exclusiveBottom(lowerTex, upperTex, w, h);
+        expect(off.matched && off.dy == 30 && !off.apart, "rows that left the screen are the seam, dy " + off.dy);
+        int[] alien = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int lum = 20 + (x * 37) % 160;
+                alien[y * w + x] = 0xff000000 | (lum << 16) | (lum << 8) | lum;
+            }
+        }
+        StitchMath.Edge gone = StitchMath.exclusiveBottom(upperTex, alien, w, h);
+        expect(gone.apart && !gone.matched, "a page with no shared row is separate");
         System.out.println("EdgeSeamTest ok");
+    }
+
+    private static int[] textured(int w, int h, int shift) {
+        int[] px = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int lum = (x * 13 + (y + shift) * 17) % 180 + 30;
+                px[y * w + x] = 0xff000000 | (lum << 16) | (lum << 8) | lum;
+            }
+        }
+        return px;
     }
 
     private static int[] rows(int w, int h, int shift) {

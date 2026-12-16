@@ -151,6 +151,25 @@ final class SectionPages {
         return StitchMath.edge(a, b, w, h);
     }
 
+    /** lower の下側で、upper に写っていない行。 */
+    static StitchMath.Edge exclusive(Bitmap lower, Bitmap upper) {
+        if (lower == null || upper == null) return new StitchMath.Edge(0, false, false);
+        Bitmap fitted = upper;
+        Bitmap scaled = null;
+        if (upper.getWidth() != lower.getWidth() || upper.getHeight() != lower.getHeight()) {
+            scaled = Bitmap.createScaledBitmap(upper, lower.getWidth(), lower.getHeight(), true);
+            fitted = scaled;
+        }
+        int w = lower.getWidth();
+        int h = lower.getHeight();
+        int[] a = new int[w * h];
+        int[] b = new int[w * h];
+        lower.getPixels(a, 0, w, 0, 0, w, h);
+        fitted.getPixels(b, 0, w, 0, 0, w, h);
+        if (scaled != null && scaled != upper) scaled.recycle();
+        return StitchMath.exclusiveBottom(a, b, w, h);
+    }
+
     static boolean usableDown(StitchMath.Shift shift, int frameH) {
         return shift != null && shift.confident && SectionSpan.appendedRows(frameH, shift.dy) != null;
     }

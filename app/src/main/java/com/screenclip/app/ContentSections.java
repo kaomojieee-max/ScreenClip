@@ -77,6 +77,21 @@ final class ContentSections {
         return mark;
     }
 
+    /** RangeInfo の現在値。無ければ NaN。ページ番号でなくても読む。 */
+    static float rawCurrent(AccessibilityNodeInfo root) {
+        if (root == null) return Float.NaN;
+        int[] budget = new int[]{80};
+        AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
+        float current = Float.NaN;
+        if (scroll != null) {
+            AccessibilityNodeInfo.RangeInfo info = scroll.getRangeInfo();
+            if (info != null) current = info.getCurrent();
+            if (scroll != root) scroll.recycle();
+        }
+        root.recycle();
+        return current;
+    }
+
     /** スクロール容器を1区間動かす。ページ番号がある文書では1ページ進む。 */
     static boolean scrollOne(AccessibilityNodeInfo root, boolean forward) {
         if (root == null) return false;
