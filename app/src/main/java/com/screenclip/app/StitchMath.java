@@ -323,8 +323,10 @@ final class StitchMath {
 
     /** 先頭行のずれで、少し下の行も同じだけずれているか。繰り返す行の別位置を捨てる。 */
     private static boolean agrees(int[] upper, int[] lower, int w, int h, int dy, int x0, int x1, int step) {
-        int y = Math.min(12, h / 8);
-        if (y < 1 || y + dy >= h) return true;
+        int overlap = h - dy;
+        if (overlap <= 1) return false;
+        int y = Math.min(overlap - 1, 8);
+        if (y < 1 || y + dy >= h) return false;
         double mad = bandMad(lower, w, y, upper, w, y + dy, 1, x0, x1, step);
         return mad <= 10;
     }

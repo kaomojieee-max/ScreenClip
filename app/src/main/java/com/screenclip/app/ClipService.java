@@ -2129,6 +2129,26 @@ public class ClipService extends AccessibilityService
         return true;
     }
 
+    /**
+     * 上方向の範囲で、開始画面そのものを離れるときは、開始タップより下を残さない。
+     * 開始画面でないフレームは、そのまま返す。
+     */
+    private Bitmap withoutBelowTap(Bitmap frame, Bitmap crop, int top, int bot) {
+        if (!coverDown || frame == null || crop == null || sectionStartBmp == null) return crop;
+        if (pageHeld != scrollAtStart) return crop;
+        if (frame != sectionStartBmp && !picturesMatch(frame)) return crop;
+        int tap = rangeScreenH <= 0 ? rangeStartY : rangeStartY * frame.getHeight() / Math.max(1, rangeScreenH);
+        tap = Math.max(0, Math.min(tap, frame.getHeight()));
+        if (top >= tap) {
+            if (!crop.isRecycled()) crop.recycle();
+            return null;
+        }
+        if (bot <= tap) return crop;
+        Bitmap cut = SectionPages.crop(frame, top, tap);
+        if (!crop.isRecycled()) crop.recycle();
+        return cut;
+    }
+
     /** 下のページの上端から、上のページと重なっている行を外す。全部重なるなら false。 */
     private boolean dropSharedTop(int slot, int shared) {
         if (pageShots == null || slot < 0 || slot >= pageShots.length) return true;
@@ -2240,6 +2260,8 @@ public class ClipService extends AccessibilityService
         int[] rows = SectionGrid.unsavedRows(h, top, bot, savedFromRow);
         if (rows == null) return;
         Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
+        crop = withoutBelowTap(frame, crop, rows[0], rows[1]);
+        if (crop == null) return;
         if (prepend) sectionStrips.add(0, crop);
         else sectionStrips.add(crop);
         putPagePiece(pageHeld, crop, prepend, 2);
@@ -2285,6 +2307,8 @@ public class ClipService extends AccessibilityService
         if (bot <= top) return true;
         Bitmap crop = SectionPages.crop(lower, top, bot);
         boolean prepend = !(lowerIsEnd || pageStep > 0);
+        crop = withoutBelowTap(lower, crop, top, bot);
+        if (crop == null) return true;
         if (prepend) sectionStrips.add(0, crop);
         else sectionStrips.add(crop);
         putPagePiece(pageHeld, crop, prepend, 1);
@@ -2560,7 +2584,6 @@ public class ClipService extends AccessibilityService
         StitchMath.Edge edge = openDown
                 ? SectionPages.pageEdge(sectionPrev, earlier)
                 : SectionPages.pageEdge(earlier, sectionPrev);
-        int shortStep = Math.max(dp(48), Math.max(1, rangeScreenH) * 18 / 100);
         if (!edge.matched && openDown) {
             StitchMath.Edge joint = SectionPages.junction(earlier, sectionPrev);
             if (joint.matched && joint.dy > 4 && joint.dy < earlier.getHeight()) {
@@ -2574,17 +2597,9 @@ public class ClipService extends AccessibilityService
                 stepOpen(token);
                 return;
             }
-            if (joint.apart && gestureSpan <= shortStep) {
-                keepOpenFrame(token, earlier);
-                return;
-            }
         } else if (!edge.matched) {
             StitchMath.Edge joint = SectionPages.junction(sectionPrev, earlier);
             if (joint.matched && joint.dy > 4 && joint.dy < h) edge = joint;
-            else if (joint.apart && gestureSpan <= shortStep) {
-                keepOpenFrame(token, earlier);
-                return;
-            }
         }
         if (edge.matched && edge.dy > 4 && edge.dy < h) {
             commitPageJoin(sectionPrev, edge.dy, true, pageLowerIsEnd);
@@ -2601,16 +2616,6 @@ public class ClipService extends AccessibilityService
         int tried = gestureSpan;
         gestureSpan = Math.max(minSpan, tried * 2 / 3);
         scrollBy(!openDown, tried, () -> stepOpen(token));
-    }
-
-    /** 隣と行を共有しない画面を、1回だけ残して進む。 */
-    private void keepOpenFrame(int token, Bitmap earlier) {
-        commitUnsaved(sectionPrev, pageLowerIsEnd, pageStep <= 0);
-        pageLowerIsEnd = false;
-        holdPrev(earlier);
-        stepFailures = 0;
-        gestureSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 35 / 100);
-        stepOpen(token);
     }
 
     /** その向きへは進めないので、反対へ折り返す。反対側で足した帯は捨てる。 */

@@ -200,15 +200,14 @@ final class SectionPages {
     static int sharedEdge(Bitmap frame, Bitmap strip, boolean frameIsAbove) {
         if (frame == null || strip == null || frame.isRecycled() || strip.isRecycled()) return 0;
         int w = Math.min(frame.getWidth(), strip.getWidth());
-        int max = Math.min(frame.getHeight(), strip.getHeight()) / 2;
-        if (w < 8 || max < 8) return 0;
+        int max = Math.min(frame.getHeight(), strip.getHeight());
+        if (w < 8 || max < 1) return 0;
         int step = Math.max(1, w / 24);
         int best = 0;
         int[] a = new int[w];
         int[] b = new int[w];
-        for (int k = 8; k <= max; k += 8) {
-            if (!insetMatches(frame, strip, frameIsAbove, w, k, 4, step, a, b)) continue;
-            if (k >= 16 && !insetMatches(frame, strip, frameIsAbove, w, k, 12, step, a, b)) continue;
+        for (int k = 1; k <= max; k++) {
+            if (!insetMatches(frame, strip, frameIsAbove, w, k, 0, step, a, b)) break;
             best = k;
         }
         return best;
@@ -218,6 +217,7 @@ final class SectionPages {
     private static boolean insetMatches(Bitmap frame, Bitmap strip, boolean frameIsAbove,
                                         int w, int overlap, int inset, int step, int[] a, int[] b) {
         int depth = overlap - inset;
+        if (depth < 1) depth = overlap;
         if (depth < 1) return false;
         int frameY = frameIsAbove ? frame.getHeight() - depth : depth - 1;
         int stripY = frameIsAbove ? depth - 1 : strip.getHeight() - depth;
