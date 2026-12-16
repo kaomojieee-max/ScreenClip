@@ -25,7 +25,6 @@ import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
-import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -130,11 +129,10 @@ public class ClipService extends AccessibilityService
     private boolean anchorSaved;
     /** 開始ページの保存が終わるまで、ページはスクロールさせない。 */
     private boolean anchorPending;
-    /** タッチを奪わず、タップの位置だけ見る。範囲の選択中だけ true。 */
-    private boolean observeTouches;
-    private float obsDownX;
-    private float obsDownY;
-    private boolean obsMoved;
+    /** 1px の窓。ページの外タッチを、指を奪わずに受け取る。 */
+    private View outsideWatch;
+    private int pendingEndToken;
+    private boolean gestureMovedPage;
     private int naturalGen;
     private long lastScrollMotion;
     private int scrollEndGen;
@@ -213,19 +211,14 @@ public class ClipService extends AccessibilityService
     }
 
     @Override
-    public void onMotionEvent(MotionEvent event) {
-        if (!observeTouches || event == null) return;
-        final int action = event.getActionMasked();
-        final float x = event.getRawX();
-        final float y = event.getRawY();
-        if (Looper.myLooper() == Looper.getMainLooper()) handleObservedTouch(action, x, y);
-        else main.post(() -> handleObservedTouch(action, x, y));
-    }
-
-    @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
         int type = event.getEventType();
+        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && naturalScroll && rangeEndY < 0) {
+            gestureMovedPage = true;
+            pendingEndToken++;
+            rangeScrolled = true;
+        }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence pkg = event.getPackageName();
             if (pkg == null) return;
@@ -711,8 +704,7 @@ public class ClipService extends AccessibilityService
                             rememberPosition();
                         }
                     } else if (rangeMode) {
-                        if (naturalScroll && rangeStartY >= 0 && !observeTouches) armEndPick();
-                        else if (naturalScroll) toast(getString(R.string.toast_range_tap_end));
+                        if (naturalScroll) toast(getString(R.string.toast_range_tap_end));
                         else toast(getString(R.string.toast_range_tap_start));
                     } else if (busy || stitching) {
                         toast(getString(R.string.toast_busy));
@@ -938,20 +930,84 @@ public class ClipService extends AccessibilityService
         }
         ProjectionService.setAcceptFrames(false);
         if (button != null) button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        // 線を描く前のページを先頭コマにする。線はこのあと出して、出したままにする。
+        captureCleanPage(0);
+    }
+
+    /** マークを出す前のページを、緑線の入っていない先頭コマとして残す。 */
+    private void captureCleanPage(int tries) {
+        if (!rangeMode || stitching) {
+            setButtonShown(true);
+            return;
+        }
+        final int gen = rangeGen;
+        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+            @Override
+            public void onSuccess(ScreenshotResult result) {
+                HardwareBuffer hb = result.getHardwareBuffer();
+                ColorSpace cs = result.getColorSpace();
+                io.execute(() -> {
+                    Bitmap bmp = null;
+                    boolean saved = false;
+                    try {
+                        bmp = bitmapFromHardware(hb, cs);
+                        if (bmp != null) saved = ProjectionService.saveAnchor(bmp);
+                    } catch (Exception ex) {
+                        Log.e(TAG, "clean page", ex);
+                    } finally {
+                        if (bmp != null) bmp.recycle();
+                        hb.close();
+                    }
+                    boolean ok = saved;
+                    main.post(() -> presentRangeStart(gen, ok));
+                });
+            }
+
+            @Override
+            public void onFailure(int errorCode) {
+                main.post(() -> {
+                    if (gen == rangeGen && tries < 1
+                            && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                        main.postDelayed(() -> captureCleanPage(tries + 1), 450);
+                        return;
+                    }
+                    presentRangeStart(gen, false);
+                });
+            }
+        });
+    }
+
+    private void presentRangeStart(int gen, boolean anchored) {
+        if (gen != rangeGen || !rangeMode) {
+            setButtonShown(true);
+            return;
+        }
+        anchorSaved = anchored;
         showMarkLayer(true);
+        setButtonShown(true);
         setRangePhase(RANGE_START);
         toast(getString(R.string.toast_range_tap_start));
+    }
+
+    private static Bitmap bitmapFromHardware(HardwareBuffer hb, ColorSpace cs) {
+        Bitmap hw = Bitmap.wrapHardwareBuffer(hb, cs);
+        if (hw == null) return null;
+        Bitmap copy = hw.copy(Bitmap.Config.ARGB_8888, false);
+        hw.recycle();
+        return copy;
     }
 
     private void onRangePoint(float rawY) {
         if (stitching) return;
         int y = Math.round(rawY);
         if (rangePhase == RANGE_START) {
-            // 線もボタンも消さない。今のページを先頭コマにし、その表示は残したままにする。
             rangeStartY = y;
-            anchorSaved = false;
-            anchorPending = true;
-            needStartFrame = true;
+            // 線を描く前の画面だけを先頭にする。緑線が入ったコマは開始にしない。
+            if (!anchorSaved) {
+                anchorSaved = ProjectionService.saveHeldWithoutStartLine(y, rangeScreenH);
+            }
+            anchorPending = false;
+            needStartFrame = false;
             if (marks != null) {
                 marks.setAlpha(1f);
                 marks.setStart(y);
@@ -963,7 +1019,11 @@ public class ClipService extends AccessibilityService
             setButtonShown(true);
             setRangePhase(RANGE_END);
             final int gen = rangeGen;
-            main.postDelayed(() -> pollStartPage(gen, 0), 40);
+            main.post(() -> {
+                if (gen == rangeGen && rangeMode && rangePhase == RANGE_END && rangeEndY < 0) {
+                    releaseForFingerScroll();
+                }
+            });
             return;
         }
         if (rangePhase == RANGE_END) {
@@ -1158,20 +1218,6 @@ public class ClipService extends AccessibilityService
         if (marks != null) marks.setAlpha(1f);
         if (markLabel != null) markLabel.setAlpha(1f);
         setButtonShown(true);
-    }
-
-    /**
-     * 開始線を描く前の画面がまだ無いとき、線が写っていないコマだけを待つ。
-     * 線が入った画面は開始コマにしない。スクロールでページが動く前の、線を消した画面も使う。
-     */
-    private void pollStartHold(int gen, int token, int tries) {
-        if (gen != rangeGen || token != startHoldToken || !needStartFrame) return;
-        if (ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
-            needStartFrame = false;
-            return;
-        }
-        if (followLifted) return;
-        if (tries < 25) main.postDelayed(() -> pollStartHold(gen, token, tries + 1), 40);
     }
 
     private void takeRangeShot(boolean required, int gen) {
@@ -1491,32 +1537,6 @@ public class ClipService extends AccessibilityService
     }
 
     /**
-     * 線を出したまま、そのページの投影フレームを先頭コマにする。
-     * このあいだ窓はタッチを取るので、ページはまだ動かない。線もボタンも消さない。
-     */
-    private void pollStartPage(int gen, int tries) {
-        if (gen != rangeGen || !rangeMode || stitching) {
-            anchorPending = false;
-            setButtonShown(true);
-            return;
-        }
-        boolean saved = ProjectionService.saveHeldFrame();
-        if (!saved && tries < 10) {
-            main.postDelayed(() -> pollStartPage(gen, tries + 1), 40);
-            return;
-        }
-        anchorSaved = saved;
-        anchorPending = false;
-        if (rangeEndY >= 0) return;
-        if (!saved) ProjectionService.setAcceptFrames(true);
-        main.postDelayed(() -> {
-            if (gen == rangeGen && rangeMode && rangePhase == RANGE_END && rangeEndY < 0) {
-                releaseForFingerScroll();
-            }
-        }, saved ? 0 : 120);
-    }
-
-    /**
      * 開始ページを保存したあと、全面の窓はタッチを取らない。指はそのままページをスクロールする。
      * 線とボタンは出したまま。終了は、そのページの上のタップ。
      */
@@ -1525,6 +1545,7 @@ public class ClipService extends AccessibilityService
         if (!rangeMode || stitching || rangePhase != RANGE_END || rangeEndY >= 0) return;
         naturalScroll = true;
         capturingScroll = true;
+        gestureMovedPage = false;
         lastScrollMotion = 0;
         final int gen = ++naturalGen;
         if (marks != null) {
@@ -1537,12 +1558,10 @@ public class ClipService extends AccessibilityService
         }
         setButtonShown(true);
         setMarkTouchable(false);
+        showOutsideWatch();
         ProjectionService.watchForChange();
         ProjectionService.setAcceptFrames(true);
-        boolean watchingTaps = enableObservedTouches();
-        toast(getString(watchingTaps
-                ? R.string.toast_range_scroll_free
-                : R.string.toast_range_scroll_button));
+        toast(getString(R.string.toast_range_scroll_free));
         pumpFingerScroll(gen);
     }
 
@@ -1550,79 +1569,75 @@ public class ClipService extends AccessibilityService
         if (gen != naturalGen || !naturalScroll || !rangeMode || stitching) return;
         if (ProjectionService.consumeContentChange()) {
             rangeScrolled = true;
+            gestureMovedPage = true;
+            pendingEndToken++;
             lastScrollMotion = SystemClock.uptimeMillis();
         }
         main.postDelayed(() -> pumpFingerScroll(gen), 80);
     }
 
-    private void handleObservedTouch(int action, float x, float y) {
-        if (!observeTouches || !rangeMode || stitching || anchorPending) return;
-        if (action == MotionEvent.ACTION_DOWN) {
-            obsDownX = x;
-            obsDownY = y;
-            obsMoved = buttonContains(x, y);
-            return;
-        }
-        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_DOWN) {
-            float slop = ViewConfiguration.get(this).getScaledTouchSlop();
-            if (!RangeSpan.isTap(x - obsDownX, y - obsDownY, slop)) obsMoved = true;
-            return;
-        }
-        if (action == MotionEvent.ACTION_UP && !obsMoved
-                && rangePhase == RANGE_END && naturalScroll && rangeEndY < 0
-                && !buttonContains(x, y)) {
-            onRangePoint(y);
-        }
-    }
-
     /**
-     * タッチ画面のイベントを、アプリに渡したままこちらでも見る。
-     * 探索モードにはしない。見て渡せないと分かったときは、タッチは奪わない。
+     * ページ上のタップ位置だけ受け取る。指そのものはページに渡したまま。
+     * タッチ画面のイベントは消費しない。
      */
-    private boolean enableObservedTouches() {
-        if (!motionObservingEnabled()) return false;
-        try {
-            AccessibilityServiceInfo info = getServiceInfo();
-            if (info == null) return false;
-            info.flags &= ~AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE;
-            info.setMotionEventSources(InputDevice.SOURCE_TOUCHSCREEN);
-            AccessibilityServiceInfo.class
-                    .getMethod("setObservedMotionEventSources", int.class)
-                    .invoke(info, InputDevice.SOURCE_TOUCHSCREEN);
-            setServiceInfo(info);
-            AccessibilityServiceInfo back = getServiceInfo();
-            int sources = back == null ? 0 : back.getMotionEventSources();
-            int observed = 0;
-            if (back != null) {
-                observed = (Integer) AccessibilityServiceInfo.class
-                        .getMethod("getObservedMotionEventSources")
-                        .invoke(back);
+    private void showOutsideWatch() {
+        if (wm == null || outsideWatch != null) return;
+        View watch = new View(this);
+        watch.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                noteOutsideTouch(event.getRawX(), event.getRawY());
             }
-            boolean ok = (sources & InputDevice.SOURCE_TOUCHSCREEN) != 0
-                    && (observed & InputDevice.SOURCE_TOUCHSCREEN) != 0;
-            observeTouches = ok;
-            if (!ok) stopWatchingTouches();
-            return ok;
-        } catch (Throwable ex) {
-            Log.w(TAG, "observe touches", ex);
-            stopWatchingTouches();
-            return false;
+            return true;
+        });
+        WindowManager.LayoutParams wlp = new WindowManager.LayoutParams(
+                1, 1,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        wlp.gravity = Gravity.TOP | Gravity.START;
+        wlp.x = 0;
+        wlp.y = 0;
+        try {
+            wm.addView(watch, wlp);
+            outsideWatch = watch;
+        } catch (RuntimeException ex) {
+            Log.e(TAG, "outside watch", ex);
         }
     }
 
-    private static boolean motionObservingEnabled() {
-        try {
-            Class<?> flags = Class.forName("android.view.accessibility.Flags");
-            Object value = flags.getMethod("motionEventObserving").invoke(null);
-            return value instanceof Boolean && (Boolean) value;
-        } catch (Throwable ex) {
-            return false;
+    private void hideOutsideWatch() {
+        pendingEndToken++;
+        if (outsideWatch == null || wm == null) {
+            outsideWatch = null;
+            return;
         }
+        try {
+            wm.removeView(outsideWatch);
+        } catch (RuntimeException ignored) {
+        }
+        outsideWatch = null;
+    }
+
+    /** スクロールしなければ、そのタップを終了位置にする。指はページから離さない。 */
+    private void noteOutsideTouch(float x, float y) {
+        if (!naturalScroll || stitching || rangePhase != RANGE_END || rangeEndY >= 0) return;
+        if (buttonContains(x, y)) return;
+        gestureMovedPage = false;
+        final int token = ++pendingEndToken;
+        final int iy = Math.round(y);
+        main.postDelayed(() -> {
+            if (token != pendingEndToken || !naturalScroll || stitching || rangeEndY >= 0) return;
+            if (gestureMovedPage) return;
+            onRangePoint(iy);
+        }, 400);
     }
 
     private void stopWatchingTouches() {
-        observeTouches = false;
-        obsMoved = false;
+        gestureMovedPage = false;
+        hideOutsideWatch();
         try {
             AccessibilityServiceInfo info = getServiceInfo();
             if (info == null) return;
@@ -1631,12 +1646,6 @@ public class ClipService extends AccessibilityService
             if (!exploration && !motion) return;
             info.flags &= ~AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE;
             info.setMotionEventSources(0);
-            try {
-                AccessibilityServiceInfo.class
-                        .getMethod("setObservedMotionEventSources", int.class)
-                        .invoke(info, 0);
-            } catch (Throwable ignored) {
-            }
             setServiceInfo(info);
         } catch (RuntimeException ex) {
             Log.w(TAG, "stop watching", ex);
@@ -1647,25 +1656,6 @@ public class ClipService extends AccessibilityService
         if (button == null || lp == null || button.getAlpha() < 0.01f) return false;
         return x >= lp.x && x < lp.x + lp.width && y >= lp.y && y < lp.y + lp.height;
     }
-
-    /** スクロールを止めて、ページ上の終了位置をタップできるようにする。 */
-    private void armEndPick() {
-        if (!rangeMode || stitching || rangeStartY < 0) return;
-        naturalScroll = false;
-        naturalGen++;
-        capturingScroll = false;
-        ProjectionService.setAcceptFrames(false);
-        setMarkTouchable(true);
-        if (marks != null) {
-            marks.setAlpha(1f);
-            if (rangeStartY >= 0) marks.setStart(rangeStartY);
-        }
-        if (markLabel != null) markLabel.setAlpha(1f);
-        setButtonShown(true);
-        if (markLabel != null) markLabel.setText(R.string.toast_range_arm_end);
-        toast(getString(R.string.toast_range_arm_end));
-    }
-
 
     private void setMarkTouchable(boolean touchable) {
         if (markLp == null || markLayer == null || !markAttached || wm == null) return;
@@ -1769,10 +1759,6 @@ public class ClipService extends AccessibilityService
         rangeMode = true;
         setMarkTouchable(true);
         setButtonShown(true);
-        if (marks != null) marks.clearAll();
-        revealVisuals();
-        showMarkLayer(true);
-        setRangePhase(RANGE_START);
         setStatus(ButtonAppearance.STATUS_IDLE);
         if (!ProjectionService.startRecording(new File(getCacheDir(), "range"))) {
             toast(getString(R.string.toast_range_denied));
@@ -1780,6 +1766,7 @@ public class ClipService extends AccessibilityService
             return;
         }
         ProjectionService.setAcceptFrames(false);
+        captureCleanPage(0);
         toast(message);
     }
 

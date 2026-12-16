@@ -2,7 +2,6 @@ package com.screenclip.app;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
 import android.graphics.Rect;
 
 import java.io.File;
@@ -100,6 +99,7 @@ final class RangeAssembler {
             int[] px = new int[w * h];
             bmp.getPixels(px, 0, w, 0, 0, w, h);
             bmp.recycle();
+            eraseGreenRows(px, w, h);
             int line = scale(startY, screenH, h);
             int bandTop = line < 0 ? 0 : Math.max(0, line - 8);
             int bandBot = line < 0 ? 0 : Math.min(h, line + 8);
@@ -112,10 +112,6 @@ final class RangeAssembler {
         // 先頭コマは開始タップのページ。伸びたパノラマは、途中の1枚が外れてもそこから切らない。
         // スクロールしたのに先頭から伸びていないときだけ、最後の画面へ開始を移さず作り直す。
         if (scrolled && !grew) {
-            if (tape.frames() >= 2) {
-                Built stacked = stackFromStart(shots, startY, endY, screenH, haveEnd);
-                if (stacked.bitmap != null) return stacked;
-            }
             return new Built(null, true, tape.capped(), tape.frames());
         }
         if (tape.hasGap() && !grew) {
@@ -164,86 +160,29 @@ final class RangeAssembler {
         return bmp;
     }
 
-    /**
-     * 位置合わせができなくても、先頭は開始タップのページのまま、
-     * そのあとのコマを順に足して1枚にする。最後の画面だけにはしない。
-     */
-    private static Built stackFromStart(List<Shot> shots, int startY, int endY,
-                                        int screenH, boolean haveEnd) {
-        Bitmap head = null;
-        java.util.ArrayList<Bitmap> parts = new java.util.ArrayList<>();
-        int w = 0;
-        int h = 0;
-        int count = 0;
-        boolean capped = false;
-        try {
-            for (Shot shot : shots) {
-                if (shot == null || shot.file == null || !shot.file.isFile()) continue;
-                Bitmap bmp = BitmapFactory.decodeFile(shot.file.getAbsolutePath());
-                if (bmp == null) continue;
-                count++;
-                if (head == null) {
-                    w = bmp.getWidth();
-                    h = bmp.getHeight();
-                    int sy = Math.max(0, Math.min(scale(startY, screenH, h), Math.max(0, h - 2)));
-                    int rows = Math.max(1, h - sy);
-                    head = Bitmap.createBitmap(bmp, 0, sy, w, rows);
-                    if (head != bmp) bmp.recycle();
-                    continue;
-                }
-                if (bmp.getWidth() != w || bmp.getHeight() != h) {
-                    Bitmap scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
-                    if (scaled != bmp) bmp.recycle();
-                    bmp = scaled;
-                }
-                int top = h / 2;
-                Bitmap slice = Bitmap.createBitmap(bmp, 0, top, w, h - top);
-                if (slice != bmp) bmp.recycle();
-                parts.add(slice);
-                int used = head.getHeight();
-                for (Bitmap part : parts) used += part.getHeight();
-                if (used > 12000) {
-                    capped = true;
-                    break;
-                }
+    /** 画面上の緑の開始線は見えるまま、保存画像には焼き込まない。 */
+    private static void eraseGreenRows(int[] px, int w, int h) {
+        int step = Math.max(1, w / 24);
+        for (int y = 0; y < h; y++) {
+            int samples = 0;
+            int hits = 0;
+            for (int x = w / 12; x < w - w / 12; x += step) {
+                samples++;
+                if (isStartGreen(px[y * w + x])) hits++;
             }
-            if (head == null) return new Built(null, true, false, count);
-            if (haveEnd && !parts.isEmpty() && h > 0) {
-                Bitmap last = parts.remove(parts.size() - 1);
-                int ey = scale(endY, screenH, h);
-                int keep = ey - h / 2;
-                if (keep < 8) keep = Math.min(last.getHeight(), 8);
-                else keep = Math.min(keep, last.getHeight());
-                Bitmap cut = keep >= last.getHeight()
-                        ? last
-                        : Bitmap.createBitmap(last, 0, 0, last.getWidth(), keep);
-                if (cut != last) last.recycle();
-                parts.add(cut);
-            }
-            int total = head.getHeight();
-            for (Bitmap part : parts) total += part.getHeight();
-            Bitmap out = Bitmap.createBitmap(w, total, Bitmap.Config.RGB_565);
-            Canvas canvas = new Canvas(out);
-            int y = 0;
-            canvas.drawBitmap(head, 0, y, null);
-            y += head.getHeight();
-            head.recycle();
-            head = null;
-            for (Bitmap part : parts) {
-                canvas.drawBitmap(part, 0, y, null);
-                y += part.getHeight();
-                part.recycle();
-            }
-            parts.clear();
-            return new Built(out, false, capped, count);
-        } catch (OutOfMemoryError e) {
-            return new Built(null, false, true, count);
-        } finally {
-            if (head != null && !head.isRecycled()) head.recycle();
-            for (Bitmap part : parts) {
-                if (part != null && !part.isRecycled()) part.recycle();
-            }
+            if (samples == 0 || hits * 100 / samples < 35) continue;
+            int src = y > 0 ? y - 1 : y + 1;
+            if (src < 0 || src >= h) continue;
+            System.arraycopy(px, src * w, px, y * w, w);
         }
+    }
+
+    private static boolean isStartGreen(int p) {
+        int r = (p >> 16) & 255;
+        int g = (p >> 8) & 255;
+        int b = p & 255;
+        return Math.abs(r - 0x2E) < 40 && Math.abs(g - 0x7D) < 40 && Math.abs(b - 0x32) < 40
+                && g > r && g > b;
     }
 
     private static int scale(int screenY, int screenH, int frameH) {
