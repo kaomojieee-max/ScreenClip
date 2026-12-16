@@ -15,6 +15,10 @@ public class RangeSpanTest {
         expect(RangeSpan.useSingleCrop(false, 3), "same screen ignores extra frames");
         expect(RangeSpan.useSingleCrop(true, 1), "one frame stays a crop");
         expect(!RangeSpan.useSingleCrop(true, 2), "two scrolled frames can stitch");
+        expect(!RangeSpan.cropLatestScreen(true, true, 8), "scrolled image keeps the first page");
+        expect(!RangeSpan.cropLatestScreen(true, false, 1), "one later frame is not the start");
+        expect(RangeSpan.cropLatestScreen(false, false, 1), "same screen still crops between the taps");
+        expect(!RangeSpan.cropLatestScreen(false, true, 3), "a taller image is not a single screen");
         System.out.println("RangeSpanTest ok");
     }
 

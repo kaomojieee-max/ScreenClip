@@ -145,6 +145,32 @@ public class ProjectionService extends Service {
         return s.flushHeld();
     }
 
+    /**
+     * 開始タップの瞬間のページを、収録の先頭コマとして固定する。
+     * このあとスクロールして足すコマは、このページの後ろにだけ並ぶ。
+     */
+    static boolean saveAnchor(Bitmap bmp) {
+        ProjectionService s = instance;
+        if (s == null || bmp == null) return false;
+        Bitmap use = bmp;
+        Bitmap scaled = null;
+        if (s.capW > 0 && s.capH > 0 && (bmp.getWidth() != s.capW || bmp.getHeight() != s.capH)) {
+            scaled = Bitmap.createScaledBitmap(bmp, s.capW, s.capH, true);
+            if (scaled != null) use = scaled;
+        }
+        boolean wrote = s.writeShot(use, true, true);
+        if (scaled != null && scaled != bmp) scaled.recycle();
+        if (!wrote) return false;
+        synchronized (LOCK) {
+            int n = s.shots.size();
+            if (n > 1) {
+                RangeAssembler.Shot anchor = s.shots.remove(n - 1);
+                s.shots.add(0, anchor);
+            }
+        }
+        return true;
+    }
+
     /** 線が写っていないと分かっている画面だけ保存する。線が見えている画面は捨てる。 */
     static boolean saveHeldIfClean() {
         ProjectionService s = instance;

@@ -77,8 +77,10 @@ final class RangeAssembler {
     }
 
     /**
-     * 保存済み JPEG を1枚ずつつなぐ。途中が飛ぶときは画像を作らない。
-     * スクロールしていないときは、最後の画面の開始と終了のあいだだけを切る。
+     * 保存済み JPEG を1枚ずつつなぐ。リストの先頭は、開始をタップしたときのページ。
+     * スクロールしたあとは、その先頭ページの開始位置から、あとから足したページを通って終了までを残す。
+     * 今見えている画面だけを切り直して、開始を後ろのページへ移すことはしない。
+     * 途中が飛ぶときは画像を作らない。
      */
     static Built build(List<Shot> shots, int startY, int endY, int screenH,
                        boolean scrolled, boolean haveEnd) {
@@ -103,15 +105,15 @@ final class RangeAssembler {
         int fh = tape.frameH();
         int ph = tape.panoramaHeight();
         boolean grew = ph > fh + 8;
-        boolean longShot = scrolled || grew;
-        if (tape.hasGap() || (longShot && tape.frames() < 2)) {
+        // スクロール済みなら、先頭コマから伸びていない画像は捨てる。最後の画面を切らない。
+        if (tape.hasGap() || (scrolled && (!grew || tape.frames() < 2))) {
             return new Built(null, true, tape.capped(), tape.frames());
         }
         int sy = scale(startY, screenH, fh);
         int ey = scale(haveEnd ? endY : fh - 1, screenH, fh);
         int top;
         int bottom;
-        if (!longShot || tape.frames() < 2) {
+        if (RangeSpan.cropLatestScreen(scrolled, grew, tape.frames())) {
             int[] rows = RangeSpan.rows(fh, fh, sy, ey, false);
             top = rows[0];
             bottom = rows[1];
