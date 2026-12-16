@@ -40,7 +40,12 @@ public class StitchMathTest {
         StitchMath.Tape missed = new StitchMath.Tape();
         missed.add(a, w, h, true, 0, 0);
         missed.add(noise, w, h, true, 0, 0);
-        expect(missed.hasGap(), "tape gap");
+        expect(!missed.hasGap() && missed.panoramaHeight() == h, "noise does not replace the start");
+        StitchMath.Tape recover = new StitchMath.Tape();
+        recover.add(a, w, h, true, 0, 0);
+        recover.add(noise, w, h, true, 0, 0);
+        recover.add(b, w, h, true, 0, 0);
+        expect(!recover.hasGap() && recover.panoramaHeight() > h, "later page still joins the start");
         StitchMath.Tape limited = new StitchMath.Tape(w * 8);
         limited.add(a, w, h, true, 0, 0);
         limited.add(b, w, h, true, 0, 0);

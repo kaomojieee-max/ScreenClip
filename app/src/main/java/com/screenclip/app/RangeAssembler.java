@@ -77,8 +77,10 @@ final class RangeAssembler {
     }
 
     /**
-     * 保存済み JPEG を1枚ずつつなぐ。途中が飛ぶときは画像を作らない。
-     * スクロールしていないときは、最後の画面の開始と終了のあいだだけを切る。
+     * 保存済み JPEG を1枚ずつつなぐ。リストの先頭は、開始をタップしたときのページ。
+     * スクロールしたあとは、その先頭ページの開始位置から、あとから足したページを通って終了までを残す。
+     * 今見えている画面だけを切り直して、開始を後ろのページへ移すことはしない。
+     * 途中が飛ぶときは画像を作らない。
      */
     static Built build(List<Shot> shots, int startY, int endY, int screenH,
                        boolean scrolled, boolean haveEnd) {
@@ -97,21 +99,29 @@ final class RangeAssembler {
             int[] px = new int[w * h];
             bmp.getPixels(px, 0, w, 0, 0, w, h);
             bmp.recycle();
-            tape.add(px, w, h, shot.clean, 0, 0);
+            eraseGreenRows(px, w, h);
+            int line = scale(startY, screenH, h);
+            int bandTop = line < 0 ? 0 : Math.max(0, line - 8);
+            int bandBot = line < 0 ? 0 : Math.min(h, line + 8);
+            tape.add(px, w, h, shot.clean, bandTop, bandBot);
         }
         if (!tape.started()) return new Built(null, false, false, 0);
         int fh = tape.frameH();
         int ph = tape.panoramaHeight();
         boolean grew = ph > fh + 8;
-        boolean longShot = scrolled || grew;
-        if (tape.hasGap() || (longShot && tape.frames() < 2)) {
+        // 先頭コマは開始タップのページ。伸びたパノラマは、途中の1枚が外れてもそこから切らない。
+        // スクロールしたのに先頭から伸びていないときだけ、最後の画面へ開始を移さず作り直す。
+        if (scrolled && !grew) {
+            return new Built(null, true, tape.capped(), tape.frames());
+        }
+        if (tape.hasGap() && !grew) {
             return new Built(null, true, tape.capped(), tape.frames());
         }
         int sy = scale(startY, screenH, fh);
         int ey = scale(haveEnd ? endY : fh - 1, screenH, fh);
         int top;
         int bottom;
-        if (!longShot || tape.frames() < 2) {
+        if (RangeSpan.cropLatestScreen(scrolled, grew, tape.frames())) {
             int[] rows = RangeSpan.rows(fh, fh, sy, ey, false);
             top = rows[0];
             bottom = rows[1];
@@ -148,6 +158,31 @@ final class RangeAssembler {
         buf.rewind();
         bmp.copyPixelsFromBuffer(buf);
         return bmp;
+    }
+
+    /** 画面上の緑の開始線は見えるまま、保存画像には焼き込まない。 */
+    private static void eraseGreenRows(int[] px, int w, int h) {
+        int step = Math.max(1, w / 24);
+        for (int y = 0; y < h; y++) {
+            int samples = 0;
+            int hits = 0;
+            for (int x = w / 12; x < w - w / 12; x += step) {
+                samples++;
+                if (isStartGreen(px[y * w + x])) hits++;
+            }
+            if (samples == 0 || hits * 100 / samples < 35) continue;
+            int src = y > 0 ? y - 1 : y + 1;
+            if (src < 0 || src >= h) continue;
+            System.arraycopy(px, src * w, px, y * w, w);
+        }
+    }
+
+    private static boolean isStartGreen(int p) {
+        int r = (p >> 16) & 255;
+        int g = (p >> 8) & 255;
+        int b = p & 255;
+        return Math.abs(r - 0x2E) < 40 && Math.abs(g - 0x7D) < 40 && Math.abs(b - 0x32) < 40
+                && g > r && g > b;
     }
 
     private static int scale(int screenY, int screenH, int frameH) {

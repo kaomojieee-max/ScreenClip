@@ -74,6 +74,11 @@ final class StitchMath {
         return new Shift(fine.dy, header, footer, unchanged, confident, fine.ncc);
     }
 
+    /** 少し弱い重なりでも、開始ページから後ろへ足す。無関係な画面は足さない。 */
+    static boolean usableJoin(Shift shift) {
+        return shift.confident || (!shift.unchanged && shift.ncc >= 0.55 && shift.dy != 0);
+    }
+
     /** フレームを順に足す。アプリもテストもこの経路を使う。 */
     static final class Session {
         private int w;
@@ -412,15 +417,15 @@ final class StitchMath {
                 footer = Math.max(0, h / 20);
                 return;
             }
-            if (capped || gap) return;
+            if (capped) return;
             if (width != w || height != h) {
                 gap = true;
                 return;
             }
             Shift shift = measure(prev, pixels, w, h, btnTop, btnBot);
             if (shift.unchanged) return;
-            if (!shift.confident) {
-                gap = true;
+            if (!usableJoin(shift)) {
+                // この1枚が始まっても、直前のページとの比較は残す。開始ページを捨てない。
                 return;
             }
             if (!contentReady) {
@@ -442,7 +447,6 @@ final class StitchMath {
                 int add = newEnd - maxEnd;
                 int src = h - footer - add;
                 if (src < 0 || add > h) {
-                    gap = true;
                     return;
                 }
                 int[] slice = take(pixels, w, src, add, prev, shift.dy, btnTop, btnBot, clean);
@@ -453,7 +457,6 @@ final class StitchMath {
             if (newCursor < minCursor) {
                 int add = minCursor - newCursor;
                 if (add > h) {
-                    gap = true;
                     return;
                 }
                 int[] slice = take(pixels, w, header, add, prev, shift.dy, btnTop, btnBot, clean);

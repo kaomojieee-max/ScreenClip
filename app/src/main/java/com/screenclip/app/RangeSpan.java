@@ -26,6 +26,15 @@ final class RangeSpan {
         return !scrolled || frameCount < 2;
     }
 
+    /**
+     * 今見えている画面を開始と終了のあいだで切るのは、スクロールしていないときだけ。
+     * スクロールしたあとにそう切ると、開始が1ページから5ページへ移ったようになる。
+     */
+    static boolean cropLatestScreen(boolean scrolled, boolean panoramaGrew, int frameCount) {
+        if (scrolled) return false;
+        return !panoramaGrew || frameCount < 2;
+    }
+
     /** この移動量ならタップ。それより大きければスクロール。 */
     static boolean isTap(float dx, float dy, float slopPx) {
         return dx * dx + dy * dy <= slopPx * slopPx;
