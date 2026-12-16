@@ -115,8 +115,101 @@ final class ContentSections {
             }
             if (scroll != root) scroll.recycle();
         }
+        if (mark.kind == SectionGrid.NONE) {
+            int[] label = new int[]{0, 0};
+            int[] labelBudget = new int[]{160};
+            findPageLabel(root, label, labelBudget, 0);
+            if (label[1] >= 2 && label[0] >= 1 && label[0] <= label[1]) {
+                mark = new Mark(SectionGrid.PAGE, label[0], 1, label[1]);
+            }
+        }
         root.recycle();
         return mark;
+    }
+
+    /**
+     * 画面に出ている「3 / 50」や「page 3 of 50」を、文書のページ数として読む。
+     * 日付のような 12/16 は、区切りの前後に空白が無いのでページにしない。
+     */
+    private static void findPageLabel(AccessibilityNodeInfo node, int[] best, int[] budget, int depth) {
+        if (node == null || depth > 8 || budget[0] <= 0 || best[1] >= 500) return;
+        budget[0]--;
+        considerPageLabel(node.getText(), best);
+        considerPageLabel(node.getContentDescription(), best);
+        int count = Math.min(node.getChildCount(), 12);
+        for (int i = 0; i < count && budget[0] > 0; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            findPageLabel(child, best, budget, depth + 1);
+            child.recycle();
+        }
+    }
+
+    private static void considerPageLabel(CharSequence raw, int[] best) {
+        if (raw == null) return;
+        String text = raw.toString().trim();
+        if (text.length() < 3 || text.length() > 48) return;
+        int current = -1;
+        int total = -1;
+        int of = indexOfIgnoreCase(text, " of ");
+        if (of > 0) {
+            current = trailingInt(text, of);
+            total = leadingInt(text, of + 4);
+        } else {
+            int sep = text.indexOf(" / ");
+            if (sep < 0) sep = text.indexOf(" ／ ");
+            if (sep > 0) {
+                current = trailingInt(text, sep);
+                total = leadingInt(text, sep + 3);
+            } else if (containsPageWord(text)) {
+                sep = text.indexOf('/');
+                if (sep < 0) sep = text.indexOf('／');
+                if (sep > 0) {
+                    current = trailingInt(text, sep);
+                    total = leadingInt(text, sep + 1);
+                }
+            }
+        }
+        if (current < 1 || total < 2 || current > total || total > 500) return;
+        if (total > best[1]) {
+            best[0] = current;
+            best[1] = total;
+        }
+    }
+
+    private static boolean containsPageWord(String text) {
+        String lower = text.toLowerCase();
+        return lower.contains("page") || text.contains("ページ");
+    }
+
+    private static int indexOfIgnoreCase(String text, String part) {
+        return text.toLowerCase().indexOf(part);
+    }
+
+    private static int trailingInt(String text, int end) {
+        int i = end - 1;
+        while (i >= 0 && Character.isWhitespace(text.charAt(i))) i--;
+        int start = i;
+        while (start >= 0 && Character.isDigit(text.charAt(start))) start--;
+        if (start == i) return -1;
+        try {
+            return Integer.parseInt(text.substring(start + 1, i + 1));
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
+    }
+
+    private static int leadingInt(String text, int start) {
+        int i = start;
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
+        int end = i;
+        while (end < text.length() && Character.isDigit(text.charAt(end))) end++;
+        if (end == i) return -1;
+        try {
+            return Integer.parseInt(text.substring(i, end));
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
     }
 
     /** RangeInfo の現在値。無ければ NaN。ページ番号でなくても読む。 */
