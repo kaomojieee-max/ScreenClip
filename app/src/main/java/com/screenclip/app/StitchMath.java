@@ -306,18 +306,14 @@ final class StitchMath {
      */
     static Edge junction(int[] lower, int[] upper, int w, int h) {
         if (lower == null || upper == null || w < 8 || h < 40) return new Edge(0, false, false);
-        int band = 2;
         int x0 = w / 8;
         int x1 = Math.max(x0 + 1, w - w / 8);
         int step = Math.max(1, (x1 - x0) / 16);
-        Band top = searchBand(upper, lower, w, h, 0, band, x0, x1, step);
-        if (top.contrast < 12) {
-            int y = Math.min(h / 10, 24);
-            top = searchBand(upper, lower, w, h, y, band, x0, x1, step);
-        }
-        if (top.contrast < 12) return new Edge(0, false, false);
-        if (top.mad <= 8 && top.dy > 4 && top.dy < h) return new Edge(top.dy, true, false);
-        if (top.mad >= 28) return new Edge(0, false, true);
+        Band wide = searchBand(upper, lower, w, h, 0, 4, x0, x1, step);
+        if (wide.mad <= 6 && wide.dy > 4 && wide.dy < h) return new Edge(wide.dy, true, false);
+        Band thin = searchBand(upper, lower, w, h, 0, 2, x0, x1, step);
+        if (thin.mad <= 6 && thin.dy > 4 && thin.dy < h) return new Edge(thin.dy, true, false);
+        if (thin.contrast >= 12 && thin.mad >= 30 && thin.mad < 200) return new Edge(0, false, true);
         return new Edge(0, false, false);
     }
 

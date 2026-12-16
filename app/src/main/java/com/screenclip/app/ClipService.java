@@ -170,6 +170,8 @@ public class ClipService extends AccessibilityService
     private int[] pageRoute = new int[0];
     /** 経路の各ページの内容を残したか。先頭は開始タップの画面なので、ここには含めない。 */
     private boolean[] routeCaptured = new boolean[0];
+    /** 開始より後の各ページの画面。印ではなく、そのページの画像。 */
+    private Bitmap[] pageShots;
     private int routePos;
     private int scrollAtStart = -1;
     private int scrollAtEnd = -1;
@@ -1791,6 +1793,12 @@ public class ClipService extends AccessibilityService
             if (b != null && !b.isRecycled()) b.recycle();
         }
         sectionStrips.clear();
+        if (pageShots != null) {
+            for (Bitmap shot : pageShots) {
+                if (shot != null && !shot.isRecycled()) shot.recycle();
+            }
+            pageShots = null;
+        }
     }
 
     /**
@@ -1812,6 +1820,7 @@ public class ClipService extends AccessibilityService
         sectionStrips.clear();
         pageRoute = new int[0];
         routeCaptured = new boolean[0];
+        pageShots = null;
         main.postDelayed(() -> {
             if (token != sectionToken || !rangeMode) return;
             sectionEndBmp = ProjectionService.copyHeld();
@@ -1947,6 +1956,7 @@ public class ClipService extends AccessibilityService
         scrollKind = SectionGrid.PAGE;
         pageRoute = pages;
         routeCaptured = new boolean[pages.length];
+        pageShots = new Bitmap[pages.length];
         routePos = pages.length - 1;
         pageHeld = scrollAtEnd;
         pageStep = scrollAtEnd > scrollAtStart ? -1 : scrollAtEnd < scrollAtStart ? 1 : 0;
@@ -2040,19 +2050,10 @@ public class ClipService extends AccessibilityService
                 keepPageRemainder(token, earlier, index);
                 return;
             }
-            int minSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 12 / 100);
-            if (joint.apart && index == pageHeld && gestureSpan <= minSpan) {
-                keepPageRemainder(token, earlier, index);
-                return;
-            }
         } else if (!edge.matched) {
             StitchMath.Edge joint = SectionPages.junction(sectionPrev, earlier);
             if (joint.matched && joint.dy > 4 && joint.dy < h) edge = joint;
             else if (joint.apart && Math.abs(index - pageHeld) == 1) {
-                keepPageRemainder(token, earlier, index);
-                return;
-            } else if (joint.apart && index == pageHeld
-                    && gestureSpan <= Math.max(dp(48), Math.max(1, rangeScreenH) * 12 / 100)) {
                 keepPageRemainder(token, earlier, index);
                 return;
             } else if (!joint.matched) {
@@ -2092,12 +2093,45 @@ public class ClipService extends AccessibilityService
 
     /** 開始ページ以外は、そのページの内容が残っていること。 */
     private boolean laterPagesKept() {
-        if (pageRoute == null || routeCaptured == null) return true;
-        int n = Math.min(pageRoute.length, routeCaptured.length);
+        if (pageRoute == null || pageShots == null) return false;
+        int n = Math.min(pageRoute.length, pageShots.length);
         for (int i = 1; i < n; i++) {
-            if (!routeCaptured[i]) return false;
+            Bitmap shot = pageShots[i];
+            if (shot == null || shot.isRecycled() || shot.getHeight() < 1) return false;
         }
         return true;
+    }
+
+    /** いまのページの分として、切った画像を残す。開始ページはタップ時の画面を使う。 */
+    private void putPagePiece(Bitmap crop, boolean prepend) {
+        if (scrollKind != SectionGrid.PAGE || crop == null || pageShots == null || pageRoute == null) return;
+        int slot = -1;
+        for (int i = 0; i < pageRoute.length; i++) {
+            if (pageRoute[i] == pageHeld) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot <= 0 || slot >= pageShots.length) return;
+        Bitmap copy = crop.copy(Bitmap.Config.ARGB_8888, false);
+        if (copy == null) return;
+        Bitmap prev = pageShots[slot];
+        if (prev == null) {
+            pageShots[slot] = copy;
+            return;
+        }
+        Bitmap top = prepend ? copy : prev;
+        Bitmap bottom = prepend ? prev : copy;
+        Bitmap merged = SectionPages.stack(java.util.Arrays.asList(top, bottom));
+        if (merged == null) {
+            copy.recycle();
+            return;
+        }
+        if (top != prev && top != copy) top.recycle();
+        if (bottom != prev && bottom != copy) bottom.recycle();
+        if (prev != merged) prev.recycle();
+        if (copy != merged && !copy.isRecycled()) copy.recycle();
+        pageShots[slot] = merged;
     }
 
     /** 下の画面の、上の画面に無い行だけを足す。 */
@@ -2107,7 +2141,9 @@ public class ClipService extends AccessibilityService
         int top = Math.max(0, h - dy);
         int bot = h;
         if (bot - top < 1) return;
-        sectionStrips.add(SectionPages.crop(lower, top, bot));
+        Bitmap crop = SectionPages.crop(lower, top, bot);
+        sectionStrips.add(crop);
+        putPagePiece(crop, false);
     }
 
     /** 離れたページの、まだ足していない残りを1回だけ残して次へ進む。 */
@@ -2143,6 +2179,7 @@ public class ClipService extends AccessibilityService
         Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
         if (prepend) sectionStrips.add(0, crop);
         else sectionStrips.add(crop);
+        putPagePiece(crop, prepend);
         savedFromRow = Math.min(savedFromRow, rows[0]);
     }
 
@@ -2184,8 +2221,10 @@ public class ClipService extends AccessibilityService
         int bot = Math.min(rows[1], savedFromRow);
         if (bot <= top) return true;
         Bitmap crop = SectionPages.crop(lower, top, bot);
-        if (lowerIsEnd || pageStep > 0) sectionStrips.add(crop);
-        else sectionStrips.add(0, crop);
+        boolean prepend = !(lowerIsEnd || pageStep > 0);
+        if (prepend) sectionStrips.add(0, crop);
+        else sectionStrips.add(crop);
+        putPagePiece(crop, prepend);
         savedFromRow = Math.min(savedFromRow, top);
         return true;
     }
@@ -2604,8 +2643,32 @@ public class ClipService extends AccessibilityService
         final int endY = sectionStartBmp == null || rangeScreenH <= 0
                 ? rangeEndY
                 : rangeEndY * sectionStartBmp.getHeight() / Math.max(1, rangeScreenH);
-        final java.util.ArrayList<Bitmap> strips = new java.util.ArrayList<>(sectionStrips);
-        sectionStrips.clear();
+        final java.util.ArrayList<Bitmap> strips = new java.util.ArrayList<>();
+        if (scrollKind == SectionGrid.PAGE && pageShots != null && pageRoute.length > 1) {
+            if (coverDown) {
+                for (int i = pageShots.length - 1; i >= 1; i--) {
+                    if (pageShots[i] != null) strips.add(pageShots[i]);
+                }
+                if (sectionStartBmp != null) {
+                    int h = sectionStartBmp.getHeight();
+                    int tap = rangeScreenH <= 0 ? rangeStartY : rangeStartY * h / Math.max(1, rangeScreenH);
+                    tap = Math.max(1, Math.min(tap, h));
+                    strips.add(SectionPages.crop(sectionStartBmp, 0, tap));
+                }
+            } else {
+                for (int i = 1; i < pageShots.length; i++) {
+                    if (pageShots[i] != null) strips.add(pageShots[i]);
+                }
+            }
+            for (Bitmap strip : sectionStrips) {
+                if (strip != null && !strip.isRecycled()) strip.recycle();
+            }
+            sectionStrips.clear();
+            pageShots = null;
+        } else {
+            strips.addAll(sectionStrips);
+            sectionStrips.clear();
+        }
         final String pkg = rangePkg;
         final int gen = rangeGen;
         final boolean upward = coverDown;

@@ -134,21 +134,21 @@ final class ContentSections {
     }
 
     private static int[][] collectBlocks(AccessibilityNodeInfo scroll, int screenW, int screenH) {
-        int count = Math.min(scroll.getChildCount(), 24);
+        int count = Math.min(scroll.getChildCount(), 48);
         int[] tops = new int[count];
         int[] bottoms = new int[count];
         int n = 0;
-        int lastBottom = -10000;
+        int lastBottom = -100000;
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = scroll.getChild(i);
             if (child == null) continue;
             Rect rect = new Rect();
             child.getBoundsInScreen(rect);
             child.recycle();
-            if (rect.height() < 32 || rect.bottom <= 0 || rect.top >= screenH) continue;
-            if (rect.width() < Math.max(1, screenW) / 5) continue;
-            int top = Math.max(0, rect.top);
-            int bottom = Math.min(screenH, rect.bottom);
+            if (rect.height() < 32 || rect.width() < Math.max(1, screenW) / 5) continue;
+            if (rect.bottom < -screenH * 20 || rect.top > screenH * 20) continue;
+            int top = rect.top;
+            int bottom = rect.bottom;
             if (top <= lastBottom + 8) {
                 if (n > 0) bottoms[n - 1] = Math.max(bottoms[n - 1], bottom);
                 lastBottom = Math.max(lastBottom, bottom);
