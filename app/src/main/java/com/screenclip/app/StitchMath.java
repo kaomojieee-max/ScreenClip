@@ -219,6 +219,88 @@ final class StitchMath {
         return new Peak(verified, best, bestMad);
     }
 
+    /** 画面の端を全面から探す。相関の低さでは、離れているとは言わない。 */
+    static final class Edge {
+        final int dy;
+        final boolean matched;
+        final boolean apart;
+
+        Edge(int dy, boolean matched, boolean apart) {
+            this.dy = dy;
+            this.matched = matched;
+            this.apart = apart;
+        }
+    }
+
+    /**
+     * next が prev より下にあるとき、そのずれ。
+     * 端の帯が相手の画面のどこにも無いときだけ apart。
+     * 白い余白では apart にしない。
+     */
+    static Edge edge(int[] prev, int[] next, int w, int h) {
+        if (prev == null || next == null || w < 8 || h < 40) return new Edge(0, false, false);
+        int band = Math.min(16, h / 12);
+        int x0 = w / 8;
+        int x1 = Math.max(x0 + 1, w - w / 8);
+        int step = Math.max(1, (x1 - x0) / 24);
+        if (contrast(next, w, 4, band, x0, x1, step) < 14) return new Edge(0, false, false);
+        double best = 1e9;
+        double second = 1e9;
+        int bestDy = 0;
+        int secondDy = 0;
+        int last = h - band - 1;
+        for (int dy = 1; dy <= last; dy++) {
+            double mad = bandMad(next, w, 4, prev, w, 4 + dy, band, x0, x1, step);
+            if (mad < best) {
+                second = best;
+                secondDy = bestDy;
+                best = mad;
+                bestDy = dy;
+            } else if (mad < second) {
+                second = mad;
+                secondDy = dy;
+            }
+        }
+        if (best <= 8 && (second > 12 || Math.abs(secondDy - bestDy) <= 2)) {
+            return new Edge(bestDy, true, false);
+        }
+        if (best >= 28) return new Edge(0, false, true);
+        return new Edge(0, false, false);
+    }
+
+    private static double contrast(int[] img, int w, int y, int band, int x0, int x1, int step) {
+        int min = 255;
+        int max = 0;
+        for (int r = 0; r < band; r++) {
+            int row = y + r;
+            if (row < 0 || row >= img.length / w) continue;
+            for (int x = x0; x < x1; x += step) {
+                int v = lum(img[row * w + x]);
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+        }
+        return max - min;
+    }
+
+    private static double bandMad(int[] a, int aw, int ay, int[] b, int bw, int by, int band,
+                                  int x0, int x1, int step) {
+        int ha = a.length / aw;
+        int hb = b.length / bw;
+        long sum = 0;
+        int n = 0;
+        for (int r = 0; r < band; r++) {
+            int ya = ay + r;
+            int yb = by + r;
+            if (ya < 0 || yb < 0 || ya >= ha || yb >= hb) return 255;
+            for (int x = x0; x < x1; x += step) {
+                sum += Math.abs(lum(a[ya * aw + x]) - lum(b[yb * bw + x]));
+                n++;
+            }
+        }
+        return n == 0 ? 255 : sum / (double) n;
+    }
+
     /** 上端または下端から、スクロールしても位置が変わらない行。 */
     private static int staticRun(int[] prev, int[] next, int w, int h, int dy, boolean top) {
         int max = h / 5;

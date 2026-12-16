@@ -101,6 +101,24 @@ final class SectionPages {
         return StitchMath.measure(a, b, w, h, btnTop, btnBot);
     }
 
+    static StitchMath.Edge pageEdge(Bitmap prev, Bitmap next) {
+        if (prev == null || next == null) return new StitchMath.Edge(0, false, false);
+        Bitmap fitted = next;
+        Bitmap scaled = null;
+        if (next.getWidth() != prev.getWidth() || next.getHeight() != prev.getHeight()) {
+            scaled = Bitmap.createScaledBitmap(next, prev.getWidth(), prev.getHeight(), true);
+            fitted = scaled;
+        }
+        int w = prev.getWidth();
+        int h = prev.getHeight();
+        int[] a = new int[w * h];
+        int[] b = new int[w * h];
+        prev.getPixels(a, 0, w, 0, 0, w, h);
+        fitted.getPixels(b, 0, w, 0, 0, w, h);
+        if (scaled != null && scaled != next) scaled.recycle();
+        return StitchMath.edge(a, b, w, h);
+    }
+
     static boolean usableDown(StitchMath.Shift shift, int frameH) {
         return shift != null && shift.confident && SectionSpan.appendedRows(frameH, shift.dy) != null;
     }
