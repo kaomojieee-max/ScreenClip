@@ -77,6 +77,59 @@ final class SectionGrid {
     }
 
     /**
+     * 文書全体を、内容の高さで区切る。画面の高さでは切らない。
+     * 境目は min から max まで。最後の境目は max。
+     */
+    static int[] contentJoints(int min, int max, int blockH) {
+        if (max <= min || blockH <= 0) return new int[0];
+        int span = max - min;
+        int cell = Math.max(1, blockH);
+        int count = (span + cell - 1) / cell;
+        if (count > 60) {
+            cell = (span + 59) / 60;
+            count = (span + cell - 1) / cell;
+        }
+        if (count <= 0) return new int[0];
+        int[] edges = new int[count + 1];
+        for (int i = 0; i < count; i++) edges[i] = min + i * cell;
+        edges[count] = max;
+        return edges;
+    }
+
+    /**
+     * すでに [savedFrom, frameH) を足してある画面の、まだ足していない行。
+     * 足し終えているときは null。
+     */
+    static int[] unsavedRows(int frameH, int contentTop, int contentBot, int savedFrom) {
+        if (frameH <= 1) return null;
+        int top = Math.max(0, Math.min(contentTop, frameH - 1));
+        int bot = Math.max(0, Math.min(contentBot, frameH));
+        int saved = Math.max(0, Math.min(savedFrom, frameH));
+        int keepBot = Math.min(bot, saved);
+        if (keepBot - top < 1) return null;
+        return new int[]{top, keepBot};
+    }
+
+    /**
+     * [docFrom, docTo) を、覚えた境目で分ける。境目のあいだは捨てない。
+     * 境目が無ければ、その範囲を1枚にする。
+     */
+    static int[][] sectionPieces(int[] edges, int docFrom, int docTo) {
+        if (docTo - docFrom < 1) return new int[0][];
+        if (edges == null || edges.length < 2) return new int[][]{new int[]{docFrom, docTo}};
+        int[] marks = new int[edges.length + 2];
+        int n = 0;
+        marks[n++] = docFrom;
+        for (int edge : edges) {
+            if (edge > marks[n - 1] && edge < docTo) marks[n++] = edge;
+        }
+        marks[n++] = docTo;
+        int[][] out = new int[n - 1][];
+        for (int i = 0; i < n - 1; i++) out[i] = new int[]{marks[i], marks[i + 1]};
+        return out;
+    }
+
+    /**
      * 覚えた境目のあいだで、1画面より小さく動いた分だけを返す。
      * 1画面以上の移動は、あいだに写っていない内容があり得るので足さない。
      * @return 上の画面の行 {top, bottom}。使えなければ null。

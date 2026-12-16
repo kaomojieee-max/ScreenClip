@@ -155,6 +155,41 @@ final class SectionPages {
         return shift != null && shift.confident && SectionSpan.appendedRows(frameH, shift.dy) != null;
     }
 
+    /**
+     * すでに足した帯と、これから足す画面が端で何行重なるか。
+     * frameIsAbove のときは、画面の下端と帯の上端を比べる。
+     */
+    static int sharedEdge(Bitmap frame, Bitmap strip, boolean frameIsAbove) {
+        if (frame == null || strip == null || frame.isRecycled() || strip.isRecycled()) return 0;
+        int w = Math.min(frame.getWidth(), strip.getWidth());
+        int max = Math.min(frame.getHeight(), strip.getHeight()) / 2;
+        if (w < 8 || max < 8) return 0;
+        int step = Math.max(1, w / 24);
+        int best = 0;
+        int[] a = new int[w];
+        int[] b = new int[w];
+        for (int k = 8; k <= max; k += 8) {
+            int frameY = frameIsAbove ? frame.getHeight() - k : k - 1;
+            int stripY = frameIsAbove ? k - 1 : strip.getHeight() - k;
+            if (frameY < 0 || stripY < 0 || frameY >= frame.getHeight() || stripY >= strip.getHeight()) break;
+            frame.getPixels(a, 0, w, 0, frameY, w, 1);
+            strip.getPixels(b, 0, w, 0, stripY, w, 1);
+            long sum = 0;
+            int n = 0;
+            for (int x = 0; x < w; x += step) {
+                sum += Math.abs(lum(a[x]) - lum(b[x]));
+                n++;
+            }
+            if (n == 0 || sum / (double) n > 8) break;
+            best = k;
+        }
+        return best;
+    }
+
+    private static int lum(int color) {
+        return ((color >> 16) & 0xff) * 3 / 8 + ((color >> 8) & 0xff) / 2 + (color & 0xff) / 8;
+    }
+
     static Bitmap crop(Bitmap src, int top, int bottom) {
         int h = src.getHeight();
         int y = Math.max(0, Math.min(top, h - 1));

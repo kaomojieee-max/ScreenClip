@@ -234,47 +234,70 @@ final class StitchMath {
 
     /**
      * next が prev より下にあるとき、そのずれ。
-     * 端の帯が相手の画面のどこにも無いときだけ apart。
+     * 上端の短い帯も見るので、重なりが小さくてもずれを返す。
+     * 上端と中ほどがどちらも似た場所を持たないときだけ apart。
      * 白い余白では apart にしない。
      */
     static Edge edge(int[] prev, int[] next, int w, int h) {
         if (prev == null || next == null || w < 8 || h < 40) return new Edge(0, false, false);
-        int band = Math.min(16, h / 12);
+        int band = 8;
         int x0 = w / 8;
         int x1 = Math.max(x0 + 1, w - w / 8);
         int step = Math.max(1, (x1 - x0) / 24);
-        int checked = 0;
-        boolean allAbsent = true;
-        for (int top = 2; top + band < h - 4; top += Math.max(band, h / 12)) {
-            if (top + band >= h - 1) continue;
-            double spread = contrast(next, w, top, band, x0, x1, step);
-            if (spread < 14) continue;
-            checked++;
-            double best = 1e9;
-            double second = 1e9;
-            int bestDy = 0;
-            int secondDy = 0;
-            int last = h - band - 1;
-            for (int dy = 1; dy <= last; dy++) {
-                if (top + dy + band >= h) break;
-                double mad = bandMad(next, w, top, prev, w, top + dy, band, x0, x1, step);
-                if (mad < best) {
-                    second = best;
-                    secondDy = bestDy;
-                    best = mad;
-                    bestDy = dy;
-                } else if (mad < second) {
-                    second = mad;
-                    secondDy = dy;
-                }
-            }
-            if (best <= 8 && (second > 12 || Math.abs(secondDy - bestDy) <= 2)) {
-                return new Edge(bestDy, true, false);
-            }
-            if (best < 28) allAbsent = false;
+        Band top = searchBand(prev, next, w, h, 0, band, x0, x1, step);
+        int midTop = Math.max(band, h / 5);
+        Band mid = searchBand(prev, next, w, h, midTop, band, x0, x1, step);
+        if (top.contrast < 12 && mid.contrast < 12) return new Edge(0, false, false);
+        if (top.contrast >= 12 && top.mad <= 8
+                && (mid.contrast < 12 || mid.mad > 14 || Math.abs(top.dy - mid.dy) <= 2)) {
+            return new Edge(top.dy, true, false);
         }
-        if (checked >= 4 && allAbsent) return new Edge(0, false, true);
+        if (mid.contrast >= 12 && mid.mad <= 8 && top.mad > 14) {
+            return new Edge(mid.dy, true, false);
+        }
+        if (top.contrast >= 12 && mid.contrast >= 12 && top.mad >= 28 && mid.mad >= 28) {
+            return new Edge(0, false, true);
+        }
         return new Edge(0, false, false);
+    }
+
+    private static final class Band {
+        final int dy;
+        final double mad;
+        final double contrast;
+
+        Band(int dy, double mad, double contrast) {
+            this.dy = dy;
+            this.mad = mad;
+            this.contrast = contrast;
+        }
+    }
+
+    /** next の top にある帯が、prev のどこに重なるか。 */
+    private static Band searchBand(int[] prev, int[] next, int w, int h, int top, int band,
+                                   int x0, int x1, int step) {
+        if (top < 0 || top + band >= h) return new Band(0, 255, 0);
+        double spread = contrast(next, w, top, band, x0, x1, step);
+        if (spread < 12) return new Band(0, 255, spread);
+        double best = 1e9;
+        double second = 1e9;
+        int bestDy = 0;
+        int secondDy = 0;
+        int last = h - top - band;
+        for (int dy = 1; dy <= last; dy++) {
+            double mad = bandMad(next, w, top, prev, w, top + dy, band, x0, x1, step);
+            if (mad < best) {
+                second = best;
+                secondDy = bestDy;
+                best = mad;
+                bestDy = dy;
+            } else if (mad < second) {
+                second = mad;
+                secondDy = dy;
+            }
+        }
+        if (second <= 12 && Math.abs(secondDy - bestDy) > 2) return new Band(0, 255, spread);
+        return new Band(bestDy, best, spread);
     }
 
     private static double contrast(int[] img, int w, int y, int band, int x0, int x1, int step) {

@@ -11,6 +11,11 @@ public class EdgeSeamTest {
         expect(found.matched && found.dy == 30, "a long shift is still the seam, dy " + found.dy);
         expect(!found.apart, "a real shift is not a separate page");
 
+        int[] barely = rows(w, h, h - 8);
+        StitchMath.Edge small = StitchMath.edge(upper, barely, w, h);
+        expect(small.matched && small.dy == h - 8 && !small.apart,
+                "a short overlap is still the seam, dy " + small.dy);
+
         int[] other = new int[w * h];
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {

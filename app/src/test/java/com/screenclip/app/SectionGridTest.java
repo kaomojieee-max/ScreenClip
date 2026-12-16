@@ -39,6 +39,22 @@ public class SectionGridTest {
         int[] below = SectionGrid.clipToDocument(800, 0, 500, 1000, 5000);
         expect(below != null && below[0] == 200 && below[1] == 500, "only rows below the start screen are kept");
         expect(SectionGrid.sectionCount(SectionGrid.PAGE, 1, 50, h) == 50, "plan remembers 50 pages");
+        int[] content = SectionGrid.contentJoints(0, 5000, 400);
+        expect(content.length > 2 && content[0] == 0 && content[content.length - 1] == 5000,
+                "content joints span the document");
+        expect(content[1] - content[0] == 400, "content joints use the block height, not the screen");
+        int[] screen = SectionGrid.pixelJoints(0, 5000, 1000);
+        expect(content[1] != screen[1], "a content section is not one screen");
+        int[] full = SectionGrid.unsavedRows(1000, 0, 1000, 1000);
+        expect(full != null && full[0] == 0 && full[1] == 1000, "an untouched page is kept once");
+        int[] rest = SectionGrid.unsavedRows(1000, 0, 1000, 700);
+        expect(rest != null && rest[0] == 0 && rest[1] == 700, "rows already saved are not added again");
+        expect(SectionGrid.unsavedRows(1000, 0, 1000, 0) == null, "a page that is fully saved adds nothing");
+        int[] edges = new int[]{0, 100, 250, 400};
+        int[][] pieces = SectionGrid.sectionPieces(edges, 40, 220);
+        expect(pieces.length == 2 && pieces[0][0] == 40 && pieces[0][1] == 100
+                        && pieces[1][0] == 100 && pieces[1][1] == 220,
+                "a captured span is cut on the remembered edges");
 
         int rawH = 50 * h;
         int[] fitted = SectionGrid.fitCanvas(640, rawH, SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);
