@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.graphics.Insets;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -70,6 +71,7 @@ public class ClipService extends AccessibilityService
     private WindowManager wm;
     private FrameLayout button;
     private ImageView face;
+    private ImageView ring;
     private WindowManager.LayoutParams lp;
     private FrameLayout dismissRoot;
     private View dismissCircle;
@@ -228,6 +230,11 @@ public class ClipService extends AccessibilityService
         FrameLayout.LayoutParams faceLp = new FrameLayout.LayoutParams(
                 ButtonAppearance.widthPx(this, prefs), ButtonAppearance.heightPx(this, prefs), Gravity.CENTER);
         root.addView(face, faceLp);
+        ring = new ImageView(this);
+        ring.setImageResource(R.drawable.ic_status_ring);
+        ring.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ring.setVisibility(View.GONE);
+        root.addView(ring, new FrameLayout.LayoutParams(faceLp.width, faceLp.height, Gravity.CENTER));
         button = root;
         lp = new WindowManager.LayoutParams(
                 faceLp.width + inset * 2,
@@ -268,6 +275,7 @@ public class ClipService extends AccessibilityService
         }
         button = null;
         face = null;
+        ring = null;
     }
 
     private void applyAppearance() {
@@ -278,6 +286,7 @@ public class ClipService extends AccessibilityService
         int h = ButtonAppearance.heightPx(this, prefs);
         FrameLayout.LayoutParams faceLp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
         face.setLayoutParams(faceLp);
+        if (ring != null) ring.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
         lp.width = w + inset * 2;
         lp.height = h + inset * 2;
         if (buttonStatus != ButtonAppearance.STATUS_RECORDING
@@ -457,57 +466,77 @@ public class ClipService extends AccessibilityService
     private void restartStatusAnim() {
         stopStatusAnim();
         if (face == null) return;
+        if (ring != null) {
+            boolean showRing = buttonStatus == ButtonAppearance.STATUS_WORKING;
+            ring.setVisibility(showRing ? View.VISIBLE : View.GONE);
+            if (showRing) {
+                int c = ButtonAppearance.COLORS[ButtonAppearance.colorIndex(prefs)];
+                int lum = (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000;
+                ring.setColorFilter(lum > 180 ? 0xCC1A1A1A : 0xF2FFFFFF, PorterDuff.Mode.SRC_IN);
+                ring.setAlpha(0.9f);
+            }
+        }
         if (buttonStatus == ButtonAppearance.STATUS_RECORDING) {
-            statusAnim = ValueAnimator.ofFloat(0.55f, 1f);
-            statusAnim.setDuration(520);
-            statusAnim.setRepeatMode(ValueAnimator.REVERSE);
-            statusAnim.setRepeatCount(ValueAnimator.INFINITE);
-            statusAnim.addUpdateListener(a -> {
-                if (face == null) return;
-                float t = (float) a.getAnimatedValue();
-                face.setAlpha(t);
-                float s = 0.96f + (t - 0.55f) * 0.18f;
-                face.setScaleX(s);
-                face.setScaleY(s);
-            });
-            statusAnim.start();
+            statusAnim = breathe(1400, 0.75f, 1f, 0.985f, 1.02f);
         } else if (buttonStatus == ButtonAppearance.STATUS_WORKING) {
-            statusAnim = ValueAnimator.ofFloat(0f, 1f);
-            statusAnim.setDuration(900);
-            statusAnim.setRepeatCount(ValueAnimator.INFINITE);
-            statusAnim.addUpdateListener(a -> {
-                if (face == null) return;
-                float t = (float) a.getAnimatedValue();
-                face.setRotation(t * 360f);
-                float breathe = 0.92f + (float) Math.sin(t * Math.PI * 2) * 0.04f;
-                face.setScaleX(breathe);
-                face.setScaleY(breathe);
-            });
-            statusAnim.start();
+            statusAnim = breathe(1600, 0.82f, 1f, 0.99f, 1.025f);
+            if (ring != null) {
+                ring.animate().rotationBy(360f).setDuration(2800).setInterpolator(null)
+                        .withEndAction(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (ring != null && buttonStatus == ButtonAppearance.STATUS_WORKING) {
+                                    ring.animate().rotationBy(360f).setDuration(2800)
+                                            .withEndAction(this).start();
+                                }
+                            }
+                        }).start();
+            }
         } else if (buttonStatus == ButtonAppearance.STATUS_SENDING) {
             statusAnim = ValueAnimator.ofFloat(0f, 1f);
-            statusAnim.setDuration(700);
+            statusAnim.setDuration(1100);
             statusAnim.setRepeatMode(ValueAnimator.REVERSE);
             statusAnim.setRepeatCount(ValueAnimator.INFINITE);
+            statusAnim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
             statusAnim.addUpdateListener(a -> {
                 if (face == null) return;
                 float t = (float) a.getAnimatedValue();
-                face.setTranslationY(dp(3) * (0.5f - t));
+                face.setTranslationY(-dp(2) * t);
+                face.setAlpha(0.86f + 0.14f * t);
             });
             statusAnim.start();
-        } else if (buttonStatus == ButtonAppearance.STATUS_OK) {
-            face.setScaleX(0.86f);
-            face.setScaleY(0.86f);
-            face.animate().scaleX(1f).scaleY(1f).setDuration(280).start();
-        } else if (buttonStatus == ButtonAppearance.STATUS_BAD) {
-            face.animate().translationX(dp(8)).setDuration(50).withEndAction(() -> {
+        } else if (buttonStatus == ButtonAppearance.STATUS_OK && face != null) {
+            face.setScaleX(0.94f);
+            face.setScaleY(0.94f);
+            face.animate().scaleX(1.04f).scaleY(1.04f).setDuration(180).withEndAction(() -> {
+                if (face != null) face.animate().scaleX(1f).scaleY(1f).setDuration(220).start();
+            }).start();
+        } else if (buttonStatus == ButtonAppearance.STATUS_BAD && face != null) {
+            face.animate().translationX(dp(4)).setDuration(90).withEndAction(() -> {
                 if (face == null) return;
-                face.animate().translationX(-dp(8)).setDuration(50).withEndAction(() -> {
-                    if (face == null) return;
-                    face.animate().translationX(0f).setDuration(50).start();
+                face.animate().translationX(-dp(3)).setDuration(90).withEndAction(() -> {
+                    if (face != null) face.animate().translationX(0f).setDuration(80).start();
                 }).start();
             }).start();
         }
+    }
+
+    private ValueAnimator breathe(int duration, float alphaFrom, float alphaTo, float scaleFrom, float scaleTo) {
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(duration);
+        anim.setRepeatMode(ValueAnimator.REVERSE);
+        anim.setRepeatCount(ValueAnimator.INFINITE);
+        anim.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+        anim.addUpdateListener(a -> {
+            if (face == null) return;
+            float t = (float) a.getAnimatedValue();
+            face.setAlpha(alphaFrom + (alphaTo - alphaFrom) * t);
+            float s = scaleFrom + (scaleTo - scaleFrom) * t;
+            face.setScaleX(s);
+            face.setScaleY(s);
+        });
+        anim.start();
+        return anim;
     }
 
     private void stopStatusAnim() {
@@ -520,6 +549,11 @@ public class ClipService extends AccessibilityService
             face.setRotation(0f);
             face.setTranslationX(0f);
             face.setTranslationY(0f);
+        }
+        if (ring != null) {
+            ring.animate().cancel();
+            ring.setRotation(0f);
+            ring.setVisibility(View.GONE);
         }
     }
 
@@ -710,17 +744,13 @@ public class ClipService extends AccessibilityService
         cm.setPrimaryClip(clip);
 
         int mode = prefs.getInt(Prefs.KEY_SEND_MODE, Prefs.SEND_URL);
+        if (mode != Prefs.SEND_COPY && mode != Prefs.SEND_URL) {
+            mode = Prefs.SEND_URL;
+            prefs.edit().putInt(Prefs.KEY_SEND_MODE, Prefs.SEND_URL).apply();
+        }
         String url = prefs.getString(Prefs.KEY_CHAT_URL, "");
         url = url == null ? "" : url.trim();
-        String target = null;
-        String fallback = null;
-        if (mode == Prefs.SEND_CLAUDE) {
-            target = Prefs.PKG_CLAUDE;
-            fallback = url.startsWith("http") ? url : "https://claude.ai/new";
-        } else if (mode == Prefs.SEND_CHATGPT) {
-            target = Prefs.PKG_CHATGPT;
-            fallback = url.startsWith("http") ? url : "https://chatgpt.com/";
-        } else if (mode == Prefs.SEND_COPY || url.isEmpty()) {
+        if (mode == Prefs.SEND_COPY || url.isEmpty()) {
             if (Build.VERSION.SDK_INT < 33) toast(getString(R.string.toast_copied));
             showOutcome(true);
             return;
@@ -728,7 +758,7 @@ public class ClipService extends AccessibilityService
         busy = true;
         setButtonShown(true);
         setStatus(ButtonAppearance.STATUS_SENDING);
-        sender.send(url, target, fallback, uri, prevPkg,
+        sender.send(url, null, null, uri, prevPkg,
                 prefs.getBoolean(Prefs.KEY_AUTO_SEND, true),
                 prefs.getBoolean(Prefs.KEY_RETURN_BACK, true),
                 this::showOutcome);

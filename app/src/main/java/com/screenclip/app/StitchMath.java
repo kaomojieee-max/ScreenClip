@@ -1,0 +1,325 @@
+package com.screenclip.app;
+
+/**
+ * 連続フレームの縦方向のずれを、正規化相互相関で 1 ピクセル単位に決めてつなぐ。
+ * Android に依存しないので、スクロールを模した画像で精度を測れる。
+ */
+final class StitchMath {
+    static final class Shift {
+        final int dy;
+        final int header;
+        final int footer;
+        final boolean unchanged;
+        final boolean confident;
+        final double ncc;
+
+        Shift(int dy, int header, int footer, boolean unchanged, boolean confident, double ncc) {
+            this.dy = dy;
+            this.header = header;
+            this.footer = footer;
+            this.unchanged = unchanged;
+            this.confident = confident;
+            this.ncc = ncc;
+        }
+    }
+
+    static final class Panorama {
+        final int[] pixels;
+        final int width;
+        final int height;
+        final int header;
+        final int footer;
+
+        Panorama(int[] pixels, int width, int height, int header, int footer) {
+            this.pixels = pixels;
+            this.width = width;
+            this.height = height;
+            this.header = header;
+            this.footer = footer;
+        }
+    }
+
+    private static final class Peak {
+        final int dy;
+        final double ncc;
+        final double mad;
+
+        Peak(int dy, double ncc, double mad) {
+            this.dy = dy;
+            this.ncc = ncc;
+            this.mad = mad;
+        }
+    }
+
+    private StitchMath() {
+    }
+
+    static Shift measure(int[] prev, int[] next, int w, int h, int btnTop, int btnBot) {
+        int guessHeader = Math.max(0, h / 16);
+        int guessFooter = Math.max(0, h / 20);
+        Peak rough = search(prev, next, w, h, guessHeader, guessFooter, btnTop, btnBot);
+        int header = guessHeader;
+        int footer = guessFooter;
+        if (rough.ncc >= 0.8 && rough.dy != 0) {
+            header = staticRun(prev, next, w, h, rough.dy, true);
+            footer = staticRun(prev, next, w, h, rough.dy, false);
+            if (header + footer > h * 0.45) {
+                header = guessHeader;
+                footer = guessFooter;
+            }
+        }
+        Peak fine = search(prev, next, w, h, header, footer, btnTop, btnBot);
+        boolean unchanged = fine.dy == 0 && fine.ncc >= 0.97 && fine.mad <= 6;
+        boolean confident = !unchanged && fine.ncc >= 0.90 && fine.mad <= 14 && fine.dy != 0;
+        return new Shift(fine.dy, header, footer, unchanged, confident, fine.ncc);
+    }
+
+    /** フレームを順に足す。アプリもテストもこの経路を使う。 */
+    static final class Session {
+        private int w;
+        private int h;
+        private int header = -1;
+        private int footer = -1;
+        private int[] first;
+        private int[] prev;
+        private int[] content;
+        private int contentH;
+        private int cursor;
+        private int minCursor;
+        private int maxEnd;
+        private boolean started;
+
+        void add(int[] pixels, int width, int height, boolean clean, int btnTop, int btnBot) {
+            if (!started) {
+                started = true;
+                w = width;
+                h = height;
+                first = pixels;
+                prev = pixels;
+                header = Math.max(0, h / 16);
+                footer = Math.max(0, h / 20);
+                return;
+            }
+            Shift shift = measure(prev, pixels, w, h, btnTop, btnBot);
+            if (shift.unchanged || !shift.confident) return;
+            if (content == null) {
+                header = shift.header;
+                footer = shift.footer;
+                contentH = h - header - footer;
+                content = copyRows(first, w, header, contentH);
+                maxEnd = contentH;
+            }
+            int newCursor = cursor + shift.dy;
+            int newEnd = newCursor + contentH;
+            if (newEnd > maxEnd) {
+                int add = newEnd - maxEnd;
+                int src = h - footer - add;
+                content = join(content, w, take(pixels, w, src, add, prev, shift.dy, btnTop, btnBot, clean));
+                maxEnd = newEnd;
+            }
+            if (newCursor < minCursor) {
+                int add = minCursor - newCursor;
+                content = join(take(pixels, w, header, add, prev, shift.dy, btnTop, btnBot, clean), w, content);
+                minCursor = newCursor;
+            }
+            cursor = newCursor;
+            prev = pixels;
+        }
+
+        Panorama finish() {
+            if (!started) return new Panorama(new int[0], 0, 0, 0, 0);
+            if (content == null) {
+                contentH = h - header - footer;
+                content = copyRows(first, w, header, contentH);
+            }
+            int[] headerPx = copyRows(first, w, 0, header);
+            int[] footerPx = copyRows(prev, w, h - footer, footer);
+            int[] all = join(join(headerPx, w, content), w, footerPx);
+            return new Panorama(all, w, all.length / Math.max(1, w), header, footer);
+        }
+    }
+
+    static Panorama stitch(int[][] frames, int w, int h, boolean[] clean, int btnTop, int btnBot) {
+        Session session = new Session();
+        for (int i = 0; i < frames.length; i++) {
+            session.add(frames[i], w, h, clean == null || clean[i], btnTop, btnBot);
+        }
+        return session.finish();
+    }
+
+    private static Peak search(int[] prev, int[] next, int w, int h,
+                               int header, int footer, int btnTop, int btnBot) {
+        int top = header;
+        int bottom = h - footer;
+        int span = bottom - top;
+        if (span < 8) return new Peak(0, 0, 255);
+        int tLen = Math.max(8, Math.min(48, span / 3));
+        int t0 = top + Math.max(0, (span - tLen) / 2);
+        if (overlaps(t0, t0 + tLen, btnTop, btnBot)) {
+            t0 = btnBot + 2;
+            if (t0 + tLen > bottom) t0 = Math.max(top, btnTop - tLen - 2);
+        }
+        if (t0 < top) t0 = top;
+        if (t0 + tLen > bottom) tLen = Math.max(4, bottom - t0);
+        int x0 = w / 6;
+        int x1 = w - w / 6;
+        int stepX = Math.max(1, (x1 - x0) / 48);
+        int maxShift = Math.max(1, span * 3 / 4);
+        double best = -2;
+        int bestDy = 0;
+        double second = -2;
+        int coarse = span > 200 ? 3 : 1;
+        for (int dy = -maxShift; dy <= maxShift; dy += coarse) {
+            double ncc = ncc(prev, next, w, t0, tLen, dy, x0, x1, stepX, top, bottom, btnTop, btnBot);
+            if (ncc > best) {
+                second = best;
+                best = ncc;
+                bestDy = dy;
+            } else if (ncc > second) {
+                second = ncc;
+            }
+        }
+        int from = Math.max(-maxShift, bestDy - coarse);
+        int to = Math.min(maxShift, bestDy + coarse);
+        for (int dy = from; dy <= to; dy++) {
+            double ncc = ncc(prev, next, w, t0, tLen, dy, x0, x1, stepX, top, bottom, btnTop, btnBot);
+            if (ncc > best) {
+                second = best;
+                best = ncc;
+                bestDy = dy;
+            }
+        }
+        int verified = bestDy;
+        double bestMad = mad(prev, next, w, top, bottom, bestDy, x0, x1, stepX, btnTop, btnBot);
+        for (int dy = bestDy - 1; dy <= bestDy + 1; dy++) {
+            if (dy < -maxShift || dy > maxShift) continue;
+            double m = mad(prev, next, w, top, bottom, dy, x0, x1, stepX, btnTop, btnBot);
+            if (m < bestMad) {
+                bestMad = m;
+                verified = dy;
+            }
+        }
+        if (second > 0.85 && best - second < 0.03 && Math.abs(bestDy) > 2 && bestMad > 4) {
+            best = 0;
+        }
+        return new Peak(verified, best, bestMad);
+    }
+
+    /** 上端または下端から、スクロールしても位置が変わらない行。 */
+    private static int staticRun(int[] prev, int[] next, int w, int h, int dy, boolean top) {
+        int max = h / 5;
+        int matched = 0;
+        for (int i = 0; i < max; i++) {
+            int y = top ? i : h - 1 - i;
+            double same = rowMad(prev, next, w, y, y);
+            double moved = rowMad(prev, next, w, y, y - dy);
+            if (same > 10 || moved < same) break;
+            matched++;
+        }
+        return matched;
+    }
+
+    private static double ncc(int[] prev, int[] next, int w, int t0, int tLen, int dy,
+                              int x0, int x1, int stepX, int top, int bottom, int btnTop, int btnBot) {
+        double sumA = 0, sumB = 0, sumAA = 0, sumBB = 0, sumAB = 0;
+        int n = 0;
+        for (int r = 0; r < tLen; r++) {
+            int ya = t0 + r;
+            int yb = ya - dy;
+            if (ya < top || ya >= bottom || yb < top || yb >= bottom) continue;
+            if (overlaps(ya, ya + 1, btnTop, btnBot) || overlaps(yb, yb + 1, btnTop, btnBot)) continue;
+            for (int x = x0; x < x1; x += stepX) {
+                int a = lum(prev[ya * w + x]);
+                int b = lum(next[yb * w + x]);
+                sumA += a;
+                sumB += b;
+                sumAA += a * (double) a;
+                sumBB += b * (double) b;
+                sumAB += a * (double) b;
+                n++;
+            }
+        }
+        if (n < 48) return -2;
+        double num = sumAB - sumA * sumB / n;
+        double va = sumAA - sumA * sumA / n;
+        double vb = sumBB - sumB * sumB / n;
+        if (va <= 1e-3 || vb <= 1e-3) return 0;
+        return num / Math.sqrt(va * vb);
+    }
+
+    private static double mad(int[] prev, int[] next, int w, int top, int bottom, int dy,
+                              int x0, int x1, int stepX, int btnTop, int btnBot) {
+        long sum = 0;
+        int n = 0;
+        int y0 = top;
+        int y1 = bottom;
+        if (dy > 0) y1 = bottom - dy;
+        else if (dy < 0) y0 = top - dy;
+        for (int y = y0; y < y1; y += 2) {
+            int ya = y + dy;
+            if (overlaps(y, y + 1, btnTop, btnBot) || overlaps(ya, ya + 1, btnTop, btnBot)) continue;
+            for (int x = x0; x < x1; x += stepX) {
+                sum += Math.abs(lum(prev[ya * w + x]) - lum(next[y * w + x]));
+                n++;
+            }
+        }
+        return n == 0 ? 255 : sum / (double) n;
+    }
+
+    private static double rowMad(int[] a, int[] b, int w, int ya, int yb) {
+        if (ya < 0 || yb < 0 || ya * w >= a.length || yb * w >= b.length) return 255;
+        long sum = 0;
+        int step = Math.max(1, w / 32);
+        int n = 0;
+        for (int x = 0; x < w; x += step) {
+            sum += Math.abs(lum(a[ya * w + x]) - lum(b[yb * w + x]));
+            n++;
+        }
+        return n == 0 ? 255 : sum / (double) n;
+    }
+
+    private static int[] take(int[] src, int w, int y, int rows, int[] fallback, int dy,
+                              int btnTop, int btnBot, boolean clean) {
+        int[] out = new int[rows * w];
+        for (int r = 0; r < rows; r++) {
+            int sy = y + r;
+            boolean blocked = !clean && overlaps(sy, sy + 1, btnTop, btnBot);
+            int fromY = sy;
+            int[] from = src;
+            if (blocked) {
+                int alt = sy + dy;
+                if (fallback != null && alt >= 0 && (alt + 1) * w <= fallback.length
+                        && !overlaps(alt, alt + 1, btnTop, btnBot)) {
+                    from = fallback;
+                    fromY = alt;
+                }
+            }
+            System.arraycopy(from, fromY * w, out, r * w, w);
+        }
+        return out;
+    }
+
+    private static int[] copyRows(int[] src, int w, int y, int rows) {
+        if (rows <= 0) return new int[0];
+        int[] out = new int[rows * w];
+        System.arraycopy(src, y * w, out, 0, rows * w);
+        return out;
+    }
+
+    private static int[] join(int[] a, int w, int[] b) {
+        if (a.length == 0) return b;
+        if (b.length == 0) return a;
+        int[] out = new int[a.length + b.length];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    private static boolean overlaps(int y0, int y1, int top, int bot) {
+        return bot > top && y1 > top && y0 < bot;
+    }
+
+    private static int lum(int p) {
+        return (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) / 10;
+    }
+}

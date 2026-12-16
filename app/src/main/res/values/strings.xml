@@ -13,15 +13,14 @@
     <string name="send_mode_claude">Claude</string>
     <string name="send_mode_chatgpt">ChatGPT</string>
     <string name="send_help_copy">スクショはクリップボードに入るだけです。自分で貼り付けます。</string>
-    <string name="send_help_url">下のURLのチャットを開き、画像を貼って送信します。ログインは各サービスの画面で済ませてください。</string>
-    <string name="send_help_app">選んだアプリを開いて画像を付け、送信ボタンを押します。画面は一度そちらに移り、設定がオンなら元のアプリに戻ります。ログインは突破しません。失敗したときはURLのチャットを開き、それも無理ならコピーだけに戻します。</string>
+    <string name="send_help_url">貼ったURLをブラウザで開き、画像を貼って送信します。共有リンク（/share/ や /public/）は閲覧専用になることがあります。ログインは各サービスの画面で済ませてください。</string>
     <string name="url_help">送りたいチャットのURLです。Claude や ChatGPT のチャット画面を開いたときのアドレスを貼ります。</string>
     <string name="url_hint">https://claude.ai/chat/…</string>
     <string name="paste_url">クリップボードから貼る</string>
     <string name="clear_url">消去</string>
     <string name="auto_send">送信ボタンまで自動で押す</string>
     <string name="return_back">送信後に元のアプリへ戻る</string>
-    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）\n・2回タップ → 何もしません\n・3回タップ → 範囲撮影。自分でスクロールし、もう一度1回タップで1枚につなぐ\n・処理中はボタンが回り、送信中は上下し、成功は緑のチェック、失敗は赤の✕\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
+    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）\n・2回タップ → 何もしません\n・3回タップ → 範囲撮影。自分でスクロールし、もう一度1回タップで1枚につなぐ\n・処理中はゆっくり膨らみ、細い輪が静かに回ります。送信中は矢印が少し持ち上がります\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
 
     <string name="section_look">ボタンの見た目</string>
     <string name="look_help">色・大きさ・形・アイコン・透明度。プレビューの通り、表示中のボタンにもすぐ反映されます。</string>
@@ -50,6 +49,8 @@
     <string name="toast_range_denied">画面収録が止まったので、範囲撮影はできません</string>
     <string name="toast_app_missing">そのアプリが入っていないので、ブラウザで開きます</string>
     <string name="toast_send_fallback">自動送信できなかったので、これまでの方法に戻しました</string>
+    <string name="toast_view_only_link">このURLは共有リンクです。閲覧専用で開くことがあります。編集するなら、自分のチャットのURLを貼ってください</string>
+    <string name="toast_view_only_page">閲覧専用のページが開きました。画像はコピーしてあります。編集できるチャットのURLを貼り直してください</string>
     <string name="dismiss_desc">ここにドロップすると終了</string>
     <string name="toast_range_start">範囲撮影を開始しました。自分でスクロールして、終わったらボタンを1回タップ</string>
     <string name="toast_range_stitching">画像をつないでいます</string>
