@@ -21,8 +21,8 @@ android {
         applicationId = 'com.screenclip.app'
         minSdk = 30          // Android 11 以上（画面キャプチャAPIが使える最低バージョン）
         targetSdk = 35
-        versionCode = 6
-        versionName = '1.5'
+        versionCode = 7
+        versionName = '1.6'
     }
 
     buildTypes {

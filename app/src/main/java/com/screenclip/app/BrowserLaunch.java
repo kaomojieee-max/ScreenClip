@@ -10,7 +10,7 @@ import android.net.Uri;
 import java.util.ArrayList;
 import java.util.List;
 
-/** ログイン済みのブラウザでチャットURLを開く。チャットアプリには渡さない。 */
+/** チャットURLを、そのリンクを扱えるアプリで開く。無ければブラウザ。 */
 final class BrowserLaunch {
     private static int attempt;
     private static volatile String lastPackage;
@@ -46,6 +46,14 @@ final class BrowserLaunch {
         String role = defaultBrowser(context);
         if (role != null) pkgs.add(role);
         PackageManager pm = context.getPackageManager();
+        for (String chat : new String[]{
+                UrlOpener.PKG_CLAUDE, UrlOpener.PKG_CHATGPT, UrlOpener.PKG_CHATGPT_LEGACY}) {
+            try {
+                pm.getPackageInfo(chat, 0);
+                pkgs.add(chat);
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
+        }
         for (String known : UrlOpener.BROWSER_PREFERENCE) {
             try {
                 pm.getPackageInfo(known, 0);
@@ -65,14 +73,16 @@ final class BrowserLaunch {
             settled = true;
             return null;
         }
-        for (UrlOpener.Handler handler : ordered(context)) {
+        for (UrlOpener.Handler handler : ordered(context, plan.url)) {
             if (attemptId != attempt) return null;
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(plan.url));
             intent.addCategory(Intent.CATEGORY_BROWSABLE);
             intent.setComponent(new ComponentName(handler.packageName, handler.className));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            // 以前の共有タブを使い回さない。application_id は付けない。
-            intent.putExtra("create_new_tab", true);
+            // ブラウザだけ新しいタブ。application_id は付けない（共有タブを使い回す）。
+            if (!UrlOpener.isChatApp(handler.packageName)) {
+                intent.putExtra("create_new_tab", true);
+            }
             try {
                 context.startActivity(intent);
                 lastPackage = handler.packageName;
@@ -87,18 +97,30 @@ final class BrowserLaunch {
         return null;
     }
 
-    private static List<UrlOpener.Handler> ordered(Context context) {
+    private static List<UrlOpener.Handler> ordered(Context context, String url) {
         PackageManager pm = context.getPackageManager();
-        List<UrlOpener.Handler> handlers = new ArrayList<>();
-        collect(pm, handlers, null);
+        List<UrlOpener.Handler> urlHandlers = new ArrayList<>();
+        collect(pm, urlHandlers, url, null);
+        for (String pkg : UrlOpener.chatPackagesForHost(UrlOpener.hostOf(url))) {
+            collect(pm, urlHandlers, url, pkg);
+        }
+        List<UrlOpener.Handler> browsers = new ArrayList<>();
+        collect(pm, browsers, "https://example.com/", null);
         String role = defaultBrowser(context);
-        if (role != null) collect(pm, handlers, role);
-        return UrlOpener.orderedBrowsers(role, handlers);
+        if (role != null) collect(pm, browsers, "https://example.com/", role);
+        return UrlOpener.orderedOpeners(url, role, urlHandlers, browsers);
     }
 
-    private static void collect(PackageManager pm, List<UrlOpener.Handler> out, String pkg) {
-        Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"));
-        probe.addCategory(Intent.CATEGORY_BROWSABLE);
+    private static void collect(PackageManager pm, List<UrlOpener.Handler> out, String url, String pkg) {
+        query(pm, out, url, pkg, true);
+        // アプリのフィルタに BROWSABLE が無い場合でも、そのURLを扱えるなら拾う。
+        if (pkg != null) query(pm, out, url, pkg, false);
+    }
+
+    private static void query(PackageManager pm, List<UrlOpener.Handler> out, String url, String pkg,
+                              boolean browsable) {
+        Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        if (browsable) probe.addCategory(Intent.CATEGORY_BROWSABLE);
         if (pkg != null) probe.setPackage(pkg);
         List<ResolveInfo> infos;
         try {

@@ -292,26 +292,31 @@ final class ChatSender {
 
         void findAndPaste() {
             if (cancelled) return;
-            if (!arrived()) {
-                if (BrowserLaunch.settled() && BrowserLaunch.lastOpenFailed()
-                        && BrowserLaunch.launchedPackage() == null) {
-                    fail(R.string.toast_url_bad);
-                    return;
-                }
-                if (now() > deadline) fail(R.string.toast_url_bad);
-                else h.postDelayed(this::findAndPaste, POLL_MS);
+            boolean here = arrived();
+            if (here) refreshClip(false);
+            boolean openFailed = BrowserLaunch.settled() && BrowserLaunch.lastOpenFailed()
+                    && BrowserLaunch.launchedPackage() == null;
+            SendFlow.Decision decision = SendFlow.afterOpen(here, openFailed,
+                    here && composer() != null, here && viewOnlyDestination(), now() > deadline);
+            if (decision == SendFlow.Decision.WAIT) {
+                h.postDelayed(this::findAndPaste, POLL_MS);
                 return;
             }
-            refreshClip(false);
+            if (decision == SendFlow.Decision.FAIL_OPEN) {
+                fail(R.string.toast_url_bad);
+                return;
+            }
+            if (decision == SendFlow.Decision.STOP_VIEW_ONLY) {
+                fail(R.string.toast_view_only_page);
+                return;
+            }
+            if (decision == SendFlow.Decision.FAIL_NO_INPUT) {
+                fail(R.string.toast_no_input);
+                return;
+            }
             AccessibilityNodeInfo edit = composer();
             if (edit == null) {
-                if (viewOnlyDestination()) {
-                    fail(R.string.toast_view_only_page);
-                } else if (now() > deadline) {
-                    fail(R.string.toast_no_input);
-                } else {
-                    h.postDelayed(this::findAndPaste, POLL_MS);
-                }
+                h.postDelayed(this::findAndPaste, POLL_MS);
                 return;
             }
             edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);

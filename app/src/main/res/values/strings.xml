@@ -13,7 +13,7 @@
     <string name="send_mode_claude">Claude</string>
     <string name="send_mode_chatgpt">ChatGPT</string>
     <string name="send_help_copy">スクショはクリップボードに入るだけです。自分で貼り付けます。</string>
-    <string name="send_help_url">貼ったURLを、ログインしているブラウザで開きます。Claude や ChatGPT のアプリで開くと閲覧専用になるため、アプリには渡しません。共有リンク（/share/ や /public/）は閲覧専用なので、そのときは知らせます。ログインはブラウザで済ませてください。</string>
+    <string name="send_help_url">貼ったURLを、入っている Claude または ChatGPT アプリで開きます。そのURLを扱えるアプリが無いときだけブラウザで開きます。共有リンク（/share/ や /public/）は閲覧専用なので知らせます。自分のチャットは claude.ai/chat/… や chatgpt.com/c/… を貼ってください。</string>
     <string name="url_help">送りたいチャットのURLです。Claude や ChatGPT のチャット画面を開いたときのアドレスを貼ります。</string>
     <string name="url_hint">https://claude.ai/chat/…</string>
     <string name="paste_url">クリップボードから貼る</string>
