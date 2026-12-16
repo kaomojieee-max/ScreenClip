@@ -12,7 +12,6 @@ import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.graphics.Insets;
 import android.graphics.Path;
-import android.graphics.PorterDuff;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -71,7 +70,7 @@ public class ClipService extends AccessibilityService
     private WindowManager wm;
     private FrameLayout button;
     private ImageView face;
-    private ImageView ring;
+    private TypingDotsView dots;
     private WindowManager.LayoutParams lp;
     private FrameLayout dismissRoot;
     private View dismissCircle;
@@ -230,11 +229,9 @@ public class ClipService extends AccessibilityService
         FrameLayout.LayoutParams faceLp = new FrameLayout.LayoutParams(
                 ButtonAppearance.widthPx(this, prefs), ButtonAppearance.heightPx(this, prefs), Gravity.CENTER);
         root.addView(face, faceLp);
-        ring = new ImageView(this);
-        ring.setImageResource(R.drawable.ic_status_ring);
-        ring.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        ring.setVisibility(View.GONE);
-        root.addView(ring, new FrameLayout.LayoutParams(faceLp.width, faceLp.height, Gravity.CENTER));
+        dots = new TypingDotsView(this);
+        dots.setVisibility(View.GONE);
+        root.addView(dots, new FrameLayout.LayoutParams(faceLp.width, faceLp.height, Gravity.CENTER));
         button = root;
         lp = new WindowManager.LayoutParams(
                 faceLp.width + inset * 2,
@@ -275,7 +272,7 @@ public class ClipService extends AccessibilityService
         }
         button = null;
         face = null;
-        ring = null;
+        dots = null;
     }
 
     private void applyAppearance() {
@@ -286,7 +283,7 @@ public class ClipService extends AccessibilityService
         int h = ButtonAppearance.heightPx(this, prefs);
         FrameLayout.LayoutParams faceLp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
         face.setLayoutParams(faceLp);
-        if (ring != null) ring.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
+        if (dots != null) dots.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
         lp.width = w + inset * 2;
         lp.height = h + inset * 2;
         if (buttonStatus != ButtonAppearance.STATUS_RECORDING
@@ -466,32 +463,27 @@ public class ClipService extends AccessibilityService
     private void restartStatusAnim() {
         stopStatusAnim();
         if (face == null) return;
-        if (ring != null) {
-            boolean showRing = buttonStatus == ButtonAppearance.STATUS_WORKING;
-            ring.setVisibility(showRing ? View.VISIBLE : View.GONE);
-            if (showRing) {
+        boolean working = buttonStatus == ButtonAppearance.STATUS_WORKING;
+        if (face != null) face.setImageAlpha(working ? 0 : 255);
+        if (dots != null) {
+            dots.setVisibility(working ? View.VISIBLE : View.GONE);
+            if (working) {
                 int c = ButtonAppearance.COLORS[ButtonAppearance.colorIndex(prefs)];
                 int lum = (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000;
-                ring.setColorFilter(lum > 180 ? 0xCC1A1A1A : 0xF2FFFFFF, PorterDuff.Mode.SRC_IN);
-                ring.setAlpha(0.9f);
+                dots.setDotColor(lum > 170 ? 0xFF1A1A1A : 0xFFFFFFFF);
             }
         }
         if (buttonStatus == ButtonAppearance.STATUS_RECORDING) {
             statusAnim = breathe(1400, 0.75f, 1f, 0.985f, 1.02f);
-        } else if (buttonStatus == ButtonAppearance.STATUS_WORKING) {
-            statusAnim = breathe(1600, 0.82f, 1f, 0.99f, 1.025f);
-            if (ring != null) {
-                ring.animate().rotationBy(360f).setDuration(2800).setInterpolator(null)
-                        .withEndAction(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (ring != null && buttonStatus == ButtonAppearance.STATUS_WORKING) {
-                                    ring.animate().rotationBy(360f).setDuration(2800)
-                                            .withEndAction(this).start();
-                                }
-                            }
-                        }).start();
-            }
+        } else if (working) {
+            statusAnim = ValueAnimator.ofFloat(0f, 1f);
+            statusAnim.setDuration(980);
+            statusAnim.setRepeatCount(ValueAnimator.INFINITE);
+            statusAnim.setInterpolator(new android.view.animation.LinearInterpolator());
+            statusAnim.addUpdateListener(a -> {
+                if (dots != null) dots.setPhase((float) a.getAnimatedValue());
+            });
+            statusAnim.start();
         } else if (buttonStatus == ButtonAppearance.STATUS_SENDING) {
             statusAnim = ValueAnimator.ofFloat(0f, 1f);
             statusAnim.setDuration(1100);
@@ -550,11 +542,7 @@ public class ClipService extends AccessibilityService
             face.setTranslationX(0f);
             face.setTranslationY(0f);
         }
-        if (ring != null) {
-            ring.animate().cancel();
-            ring.setRotation(0f);
-            ring.setVisibility(View.GONE);
-        }
+        if (dots != null) dots.setVisibility(View.GONE);
     }
 
     // ---------------------------------------------------------------- touch
