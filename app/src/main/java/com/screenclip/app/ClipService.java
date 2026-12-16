@@ -182,6 +182,8 @@ public class ClipService extends AccessibilityService
     private int heldMoves;
     /** このページに入ったとき、測った境から始まっている。 */
     private boolean heldFromBottom;
+    /** 開始ページに、開始タップの画面より手前から入った。その間も残す。 */
+    private boolean startNeedsBridge;
     private int routePos;
     private int scrollAtStart = -1;
     private int scrollAtEnd = -1;
@@ -1119,6 +1121,19 @@ public class ClipService extends AccessibilityService
             int count = Math.max(0, plannedSections.length - 1);
             return getString(R.string.toast_range_pages, count);
         }
+        int top = Integer.MAX_VALUE;
+        int bot = Integer.MIN_VALUE;
+        int blockCount = Math.min(contentTops.length, contentBottoms.length);
+        for (int i = 0; i < blockCount; i++) {
+            if (contentTops[i] < top) top = contentTops[i];
+            if (contentBottoms[i] > bot) bot = contentBottoms[i];
+        }
+        if (blockCount > 1 && bot - top > Math.max(1, rangeScreenH)) {
+            plannedSections = SectionGrid.blockEdges(0, top, bot, contentTops, contentBottoms);
+            sectionPlanKind = SectionGrid.NONE;
+            int count = Math.max(0, plannedSections.length - 1);
+            if (count > 1) return getString(R.string.toast_range_blocks, count);
+        }
         plannedSections = new int[0];
         sectionSpanTop = new int[0][];
         sectionSpanBot = new int[0][];
@@ -1970,6 +1985,7 @@ public class ClipService extends AccessibilityService
         }
         scrollKind = startKind;
         heldFromBottom = true;
+        startNeedsBridge = false;
         pageRoute = pages;
         routeCaptured = new boolean[pages.length];
         pageShots = new Bitmap[pages.length];
@@ -2090,6 +2106,15 @@ public class ClipService extends AccessibilityService
             commitNumberedBoundary(sectionPrev, earlier);
             pageLowerIsEnd = false;
             advanceHeld(index, false);
+            if (index == scrollAtStart && !onStartScreen(earlier)) {
+                startNeedsBridge = true;
+                commitArrivedOnHeld(earlier, sectionPrev);
+                holdPrev(earlier);
+                stepFailures = 0;
+                gestureSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 35 / 100);
+                stepPage(token);
+                return;
+            }
             if (index == scrollAtStart) {
                 if (!tryFinishAtStart(token, earlier, false)) deliverSectionImage(token, false);
                 if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
@@ -2197,7 +2222,12 @@ public class ClipService extends AccessibilityService
             Bitmap shot = pageShots[i];
             if (shot == null || shot.isRecycled() || shot.getHeight() < 1 || !pageFull[i]) return false;
         }
-        if (pageShots.length > 0 && pageShots[0] != null) {
+        if (startNeedsBridge) {
+            Bitmap bridge = pageShots.length > 0 ? pageShots[0] : null;
+            if (bridge == null || bridge.isRecycled() || bridge.getHeight() < 1) return false;
+            if (pageFull.length > 0) pageFull[0] = !heldTorn;
+            if (!pageFull[0]) return false;
+        } else if (pageShots.length > 0 && pageShots[0] != null) {
             boolean measured = pageMeasured != null && pageMeasured.length > 0 && pageMeasured[0];
             if (!pageFull[0] && !measured) return false;
         }
@@ -2331,6 +2361,48 @@ public class ClipService extends AccessibilityService
         else sectionStrips.add(crop);
         putPagePiece(pageHeld, crop, prepend, 1);
         savedFromRow = Math.min(savedFromRow, rows[0]);
+    }
+
+    /** 今の画面が、開始タップのとき保存した画面か。 */
+    private boolean onStartScreen(Bitmap frame) {
+        if (sectionStartBmp == null || frame == null) return false;
+        int[] band = buttonBand(sectionStartBmp);
+        StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, frame, band[0], band[1]);
+        return rel != null && (rel.unchanged || (rel.confident && rel.dy >= 0 && rel.dy < 8));
+    }
+
+    /** 開始ページに入った画面を、そのページの分として残す。開始タップの画面そのものは入れない。 */
+    private void commitArrivedOnHeld(Bitmap arrived, Bitmap leaving) {
+        if (arrived == null || onStartScreen(arrived)) return;
+        int h = arrived.getHeight();
+        int top = 0;
+        int bot = h;
+        if (leaving != null && !leaving.isRecycled()) {
+            if (pageStep < 0) bot = h - SectionPages.sharedEdge(arrived, leaving, true);
+            else top = SectionPages.sharedEdge(leaving, arrived, true);
+        }
+        if (bot - top < 1) return;
+        Bitmap crop = SectionPages.crop(arrived, top, bot);
+        boolean prepend = pageStep > 0;
+        if (prepend) sectionStrips.add(0, crop);
+        else sectionStrips.add(crop);
+        putPagePiece(pageHeld, crop, prepend, 1);
+    }
+
+    /** 番号も位置も無い画面で、画面が変わったら、重なりが無くてもその画面を次の区間として残す。 */
+    private void keepChangedScreen(Bitmap leaving, Bitmap arrived) {
+        if (leaving == null) return;
+        int h = leaving.getHeight();
+        int top = 0;
+        int bot = pageLowerIsEnd ? Math.max(1, frameEndY(h)) : h;
+        if (arrived != null && !arrived.isRecycled()) {
+            if (openDown) bot = Math.min(bot, h - SectionPages.sharedEdge(leaving, arrived, true));
+            else top = Math.max(top, SectionPages.sharedEdge(arrived, leaving, true));
+        }
+        if (bot - top < 1) return;
+        Bitmap crop = SectionPages.crop(leaving, top, bot);
+        if (openDown) sectionStrips.add(crop);
+        else sectionStrips.add(0, crop);
     }
 
     /** @return 終了画面を足し終えたとき true。終了タップが上の画面へ移ったときは false。 */
@@ -2664,11 +2736,12 @@ public class ClipService extends AccessibilityService
             stepOpen(token);
             return;
         }
-        earlier.recycle();
-        stepFailures++;
-        int tried = gestureSpan;
-        gestureSpan = Math.max(minSpan, tried * 2 / 3);
-        scrollBy(!openDown, tried, () -> stepOpen(token));
+        keepChangedScreen(sectionPrev, earlier);
+        pageLowerIsEnd = false;
+        holdPrev(earlier);
+        stepFailures = 0;
+        gestureSpan = Math.max(minSpan, Math.max(1, rangeScreenH) * 35 / 100);
+        stepOpen(token);
     }
 
     /** その向きへは進めないので、反対へ折り返す。反対側で足した帯は捨てる。 */
