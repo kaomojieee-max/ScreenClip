@@ -127,6 +127,12 @@ public class ClipService extends AccessibilityService
     private boolean capturingScroll;
     /** 開始タップのページを先頭コマとして保存できた。 */
     private boolean anchorSaved;
+    private Bitmap sectionStartBmp;
+    private int[] sectionStartSig;
+    private int sectionToken;
+    private int sectionSteps;
+    private int[] sectionEndSig;
+    private final java.util.ArrayList<Bitmap> sectionStrips = new java.util.ArrayList<>();
     /** 開始ページの保存が終わるまで、ページはスクロールさせない。 */
     private boolean anchorPending;
     private int naturalGen;
@@ -949,11 +955,15 @@ public class ClipService extends AccessibilityService
                     } catch (Exception ex) {
                         Log.e(TAG, "clean page", ex);
                     } finally {
-                        if (bmp != null) bmp.recycle();
                         hb.close();
                     }
+                    Bitmap keep = bmp;
                     boolean ok = saved;
-                    main.post(() -> presentRangeStart(gen, ok));
+                    main.post(() -> {
+                        if (gen == rangeGen && keep != null) rememberSectionStart(keep);
+                        else if (keep != null) keep.recycle();
+                        presentRangeStart(gen, ok);
+                    });
                 });
             }
 
@@ -997,6 +1007,10 @@ public class ClipService extends AccessibilityService
         if (rangePhase == RANGE_START) {
             rangeStartY = y;
             // 線を描く前の画面だけを先頭にする。緑線が入ったコマは開始にしない。
+            if (sectionStartBmp == null) {
+                Bitmap held = ProjectionService.copyHeld();
+                if (held != null) rememberSectionStart(held);
+            }
             if (!anchorSaved) {
                 anchorSaved = ProjectionService.saveHeldWithoutStartLine(y, rangeScreenH);
             }
@@ -1044,7 +1058,7 @@ public class ClipService extends AccessibilityService
         final int token = ++previewToken;
         main.postDelayed(() -> {
             if (token != previewToken || !rangeMode || stitching || rangeEndY < 0) return;
-            finishLongRange();
+            beginSectionPrint();
         }, MARK_PREVIEW_MS);
     }
 
@@ -1450,6 +1464,7 @@ public class ClipService extends AccessibilityService
     private void cancelRange(boolean send) {
         boolean was = rangeMode;
         rangeMode = false;
+        clearSectionBitmaps();
         rangePhase = RANGE_OFF;
         wantEndShot = false;
         wantScrollFrame = false;
@@ -1552,7 +1567,7 @@ public class ClipService extends AccessibilityService
         setButtonShown(true);
         setMarkTouchable(false);
         ProjectionService.watchForChange();
-        ProjectionService.setAcceptFrames(true);
+        ProjectionService.setAcceptFrames(false);
         toast(getString(R.string.toast_range_scroll_button));
         pumpFingerScroll(gen);
     }
@@ -1614,6 +1629,172 @@ public class ClipService extends AccessibilityService
             wm.updateViewLayout(markLayer, markLp);
         } catch (RuntimeException ignored) {
         }
+    }
+
+    private void rememberSectionStart(Bitmap bmp) {
+        if (sectionStartBmp != null && sectionStartBmp != bmp) sectionStartBmp.recycle();
+        sectionStartBmp = bmp;
+        sectionStartSig = ProjectionService.contentSignature(bmp);
+    }
+
+    private void clearSectionBitmaps() {
+        sectionToken++;
+        if (sectionStartBmp != null) {
+            sectionStartBmp.recycle();
+            sectionStartBmp = null;
+        }
+        sectionStartSig = null;
+        sectionEndSig = null;
+        for (Bitmap b : sectionStrips) {
+            if (b != null && !b.isRecycled()) b.recycle();
+        }
+        sectionStrips.clear();
+    }
+
+    /**
+     * 区間の理解は画面の高さだけなので、選ぶ前には待たせない。
+     * 開始と終了が決まってから、アプリが1区間ずつ止まって撮る。速い指のスクロールではつながない。
+     */
+    private void beginSectionPrint() {
+        if (stitching) return;
+        stitching = true;
+        stopWatchingTouches();
+        naturalScroll = false;
+        naturalGen++;
+        setMarkTouchable(false);
+        concealVisuals();
+        toast(getString(R.string.toast_range_sections));
+        setStatus(ButtonAppearance.STATUS_WORKING);
+        final int token = ++sectionToken;
+        sectionSteps = 0;
+        sectionStrips.clear();
+        main.postDelayed(() -> {
+            if (token != sectionToken || !rangeMode) return;
+            Bitmap end = ProjectionService.copyHeld();
+            sectionEndSig = end == null ? null : ProjectionService.contentSignature(end);
+            if (end != null) end.recycle();
+            if (sectionStartBmp == null || !rangeScrolled
+                    || ProjectionService.samePage(sectionStartSig, sectionEndSig)) {
+                deliverSectionImage(token, true);
+                return;
+            }
+            rewindToStart(token);
+        }, 200);
+    }
+
+    private void rewindToStart(int token) {
+        if (token != sectionToken || !rangeMode) return;
+        Bitmap now = ProjectionService.copyHeld();
+        int[] sig = now == null ? null : ProjectionService.contentSignature(now);
+        if (now != null) now.recycle();
+        if (ProjectionService.samePage(sig, sectionStartSig) || sectionSteps >= 40) {
+            sectionSteps = 0;
+            scrollOneSection(true, () -> captureForward(token));
+            return;
+        }
+        sectionSteps++;
+        scrollOneSection(false, () -> rewindToStart(token));
+    }
+
+    private void captureForward(int token) {
+        if (token != sectionToken || !rangeMode) return;
+        Bitmap now = ProjectionService.copyHeld();
+        if (now == null) {
+            deliverSectionImage(token, false);
+            return;
+        }
+        int[] sig = ProjectionService.contentSignature(now);
+        boolean atEnd = ProjectionService.samePage(sig, sectionEndSig) || sectionSteps >= 40;
+        int frameH = now.getHeight();
+        int endY = rangeEndY < 0 ? frameH - 1 : rangeEndY * frameH / Math.max(1, rangeScreenH);
+        int[] rows = atEnd ? SectionSpan.endPiece(frameH, endY) : SectionSpan.newStrip(frameH);
+        sectionStrips.add(SectionPages.crop(now, rows[0], rows[1]));
+        now.recycle();
+        if (atEnd) {
+            deliverSectionImage(token, false);
+            return;
+        }
+        sectionSteps++;
+        scrollOneSection(true, () -> captureForward(token));
+    }
+
+    private void scrollOneSection(boolean down, Runnable after) {
+        android.graphics.Rect b = screenBounds();
+        int span = SectionSpan.cellRows(b.height());
+        int x = Math.max(1, b.width() / 2);
+        int y0 = down ? b.height() * 3 / 4 : b.height() / 4;
+        int y1 = down ? y0 - span : y0 + span;
+        y1 = Math.max(dp(40), Math.min(b.height() - dp(40), y1));
+        Path path = new Path();
+        path.moveTo(x, y0);
+        path.lineTo(x, y1);
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 380))
+                .build();
+        boolean started = dispatchGesture(gesture, new GestureResultCallback() {
+            @Override
+            public void onCompleted(GestureDescription gestureDescription) {
+                main.postDelayed(after, 280);
+            }
+
+            @Override
+            public void onCancelled(GestureDescription gestureDescription) {
+                main.post(after);
+            }
+        }, null);
+        if (!started) main.post(after);
+    }
+
+    private void deliverSectionImage(int token, boolean sameScreen) {
+        if (token != sectionToken) return;
+        final Bitmap start = sectionStartBmp;
+        final int startY = sectionStartBmp == null || rangeScreenH <= 0
+                ? rangeStartY
+                : rangeStartY * sectionStartBmp.getHeight() / Math.max(1, rangeScreenH);
+        final int endY = sectionStartBmp == null || rangeScreenH <= 0
+                ? rangeEndY
+                : rangeEndY * sectionStartBmp.getHeight() / Math.max(1, rangeScreenH);
+        final java.util.ArrayList<Bitmap> strips = new java.util.ArrayList<>(sectionStrips);
+        sectionStrips.clear();
+        final String pkg = rangePkg;
+        final int gen = rangeGen;
+        final boolean cut = sectionSteps >= 40;
+        io.execute(() -> {
+            Bitmap out = null;
+            File file = null;
+            try {
+                out = SectionPages.join(start, startY, strips, sameScreen, endY);
+                if (out != null) file = writePng(out);
+            } catch (Throwable ex) {
+                Log.e(TAG, "section save", ex);
+            } finally {
+                if (out != null) out.recycle();
+                for (Bitmap b : strips) {
+                    if (b != null && !b.isRecycled()) b.recycle();
+                }
+            }
+            File saved = file;
+            main.post(() -> {
+                clearSectionBitmaps();
+                if (gen != rangeGen) {
+                    if (saved != null) saved.delete();
+                    setButtonShown(true);
+                    return;
+                }
+                if (saved == null) {
+                    rangeRestart(getString(R.string.toast_range_empty));
+                    return;
+                }
+                if (cut) toast(getString(R.string.toast_range_limit));
+                rangeMode = false;
+                limitStop = false;
+                busy = true;
+                stitching = false;
+                setButtonShown(true);
+                setStatus(ButtonAppearance.STATUS_WORKING);
+                afterSaved(saved, pkg);
+            });
+        });
     }
 
     private void finishLongRange() {

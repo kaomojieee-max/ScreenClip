@@ -1,0 +1,61 @@
+package com.screenclip.app;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+
+import java.util.List;
+
+/** 区間画像を上から順に足す。フレーム同士の重なりは探さない。 */
+final class SectionPages {
+    private SectionPages() {
+    }
+
+    static Bitmap join(Bitmap start, int startY, List<Bitmap> strips, boolean sameScreen, int endY) {
+        if (start == null || start.getWidth() <= 0 || start.getHeight() <= 0) return null;
+        int w = start.getWidth();
+        int h = start.getHeight();
+        if (sameScreen) {
+            int[] rows = SectionSpan.sameScreen(h, startY, endY);
+            return crop(start, rows[0], rows[1]);
+        }
+        int[] headRows = SectionSpan.startPiece(h, startY);
+        Bitmap head = crop(start, headRows[0], headRows[1]);
+        int total = head.getHeight();
+        int extras = strips == null ? 0 : strips.size();
+        Bitmap[] parts = new Bitmap[extras];
+        for (int i = 0; i < extras; i++) {
+            Bitmap src = strips.get(i);
+            if (src == null) continue;
+            if (src.getWidth() != w) {
+                int nh = Math.max(1, src.getHeight() * w / src.getWidth());
+                Bitmap scaled = Bitmap.createScaledBitmap(src, w, nh, true);
+                parts[i] = scaled;
+            } else {
+                parts[i] = src;
+            }
+            total += parts[i].getHeight();
+        }
+        if (total > 16000) total = 16000;
+        Bitmap out = Bitmap.createBitmap(w, Math.max(1, total), Bitmap.Config.RGB_565);
+        Canvas canvas = new Canvas(out);
+        int y = 0;
+        canvas.drawBitmap(head, 0, y, null);
+        y += head.getHeight();
+        if (head != start) head.recycle();
+        for (Bitmap part : parts) {
+            if (part == null || y >= out.getHeight()) continue;
+            canvas.drawBitmap(part, 0, y, null);
+            y += part.getHeight();
+            boolean borrowed = strips != null && strips.contains(part);
+            if (!borrowed) part.recycle();
+        }
+        return out;
+    }
+
+    static Bitmap crop(Bitmap src, int top, int bottom) {
+        int h = src.getHeight();
+        int y = Math.max(0, Math.min(top, h - 1));
+        int bot = Math.max(y + 1, Math.min(bottom, h));
+        return Bitmap.createBitmap(src, 0, y, src.getWidth(), bot - y);
+    }
+}
