@@ -122,6 +122,10 @@ public class ClipService extends AccessibilityService
     private boolean following;
     private boolean followLifted;
     private boolean needStartFrame;
+    private boolean naturalScroll;
+    private boolean capturingScroll;
+    private int naturalGen;
+    private long lastScrollMotion;
     private int scrollEndGen;
     private int startHoldToken;
     private float followX;
@@ -685,7 +689,8 @@ public class ClipService extends AccessibilityService
                             rememberPosition();
                         }
                     } else if (rangeMode) {
-                        // 開始と終了は画面上のタップ。ボタンはドラッグ用のまま。
+                        if (naturalScroll && rangeStartY >= 0) armEndPick();
+                        else toast(getString(R.string.toast_range_tap_start));
                     } else if (busy || stitching) {
                         toast(getString(R.string.toast_busy));
                     } else {
@@ -896,6 +901,8 @@ public class ClipService extends AccessibilityService
         following = false;
         followLifted = false;
         needStartFrame = false;
+        naturalScroll = false;
+        naturalGen++;
         rangeScreenH = Math.max(1, screenBounds().height());
         clearRangeFrames();
         if (!ProjectionService.startRecording(new File(getCacheDir(), "range"))) {
@@ -920,9 +927,14 @@ public class ClipService extends AccessibilityService
             rangeStartY = y;
             if (marks != null) marks.setStart(y);
             setRangePhase(RANGE_END);
-            toast(getString(R.string.toast_range_tap_end));
+            toast(getString(R.string.toast_range_scroll_free));
+            final int gen = rangeGen;
+            main.postDelayed(() -> {
+                if (gen == rangeGen && rangeMode && rangePhase == RANGE_END && rangeEndY < 0) {
+                    releaseForFingerScroll();
+                }
+            }, 450);
             if (!saved) {
-                final int gen = rangeGen;
                 final int token = ++startHoldToken;
                 main.postDelayed(() -> pollStartHold(gen, token, 0), 40);
             }
@@ -1421,6 +1433,8 @@ public class ClipService extends AccessibilityService
         rangeShotBusy = false;
         following = false;
         followLifted = true;
+        naturalScroll = false;
+        naturalGen++;
         scrollEndGen++;
         startHoldToken++;
         limitStop = false;
@@ -1464,22 +1478,19 @@ public class ClipService extends AccessibilityService
                     downTime = e.getEventTime();
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (rangePhase != RANGE_END) return true;
-                    float mx = e.getRawX() - downX;
-                    float my = e.getRawY() - downY;
-                    if (!following && !RangeSpan.isTap(mx, my, slop)) beginFollow(downX, downY);
-                    if (following) extendFollow(e.getRawX(), e.getRawY(), e.getEventTime());
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     float dx = e.getRawX() - downX;
                     float dy = e.getRawY() - downY;
-                    if (following) {
-                        finishFollow(e.getRawX(), e.getRawY(), e.getEventTime());
-                    } else if (e.getActionMasked() == MotionEvent.ACTION_UP
-                            && RangeSpan.isTap(dx, dy, slop)
-                            && (rangePhase == RANGE_START || rangePhase == RANGE_END)) {
+                    boolean tap = e.getActionMasked() == MotionEvent.ACTION_UP
+                            && RangeSpan.isTap(dx, dy, slop);
+                    if (tap && rangePhase == RANGE_START) {
                         onRangePoint(e.getRawY());
+                    } else if (tap && rangePhase == RANGE_END && !naturalScroll) {
+                        onRangePoint(e.getRawY());
+                    } else if (!tap && rangePhase == RANGE_END && !naturalScroll) {
+                        releaseForFingerScroll();
                     }
                     return true;
                 default:
@@ -1489,155 +1500,79 @@ public class ClipService extends AccessibilityService
     }
 
     /**
-     * 開始と終了のタップは画面のどこでも受けるので、全面の窓がタッチを取る。
-     * 指が乗っているあいだに操作を送るとそのタッチが取り消されるので、経路を覚えておき、
-     * 指が離れてから1本だけ送る。そのあいだ窓はタッチ可のままにする。
+     * 開始を決めたあとは全面の窓がタッチを取らない。指はそのままページをスクロールする。
+     * 終わったらボタンを1回タップし、終了位置をタップする。
      */
-    private void beginFollow(float x, float y) {
-        if (rangeShotBusy || stitching || rangePhase != RANGE_END) return;
-        if (rangeEndY >= 0) {
-            previewToken++;
-            rangeEndY = -1;
-            wantEndShot = false;
-            if (marks != null) marks.clearEnd();
-        }
-        following = true;
-        followLifted = false;
-        followX = x;
-        followY = y;
-        followPrevX = x;
-        followPrevY = y;
-        followDownAt = SystemClock.uptimeMillis();
-        followPrevAt = followDownAt;
-        followPts.clear();
-        followPts.add(x);
-        followPts.add(y);
-        rangeShotBusy = true;
-        // 指が止まっていても MOVE は来ない。離すまで経路だけ覚え、窓はタッチ可のままにする。
-        concealVisuals();
-    }
-
-    private void extendFollow(float x, float y, long eventTime) {
-        if (followPts.size() < 160) {
-            followPts.add(x);
-            followPts.add(y);
-        }
-        long now = eventTime > 0 ? eventTime : SystemClock.uptimeMillis();
-        followPrevX = followX;
-        followPrevY = followY;
-        followPrevAt = now;
-        followX = x;
-        followY = y;
-    }
-
-    /**
-     * 指が離れてから、記録した経路を1本だけ送る。
-     * 指が乗っているあいだに送ると、そのタッチが取り消される。
-     */
-    private void finishFollow(float x, float y, long eventTime) {
-        if (followLifted) return;
-        following = false;
-        followLifted = true;
-        followX = x;
-        followY = y;
-        long now = eventTime > 0 ? eventTime : SystemClock.uptimeMillis();
-        float dt = Math.max(16f, now - followPrevAt);
-        float vx = (x - followPrevX) / dt;
-        float vy = (y - followPrevY) / dt;
-        float speed = (float) Math.hypot(vx, vy);
-        if (speed > 0.9f) {
-            float extra = Math.min(rangeScreenH * 2f, speed * 220f);
-            if (extra > 8f) {
-                followPts.add(x + vx / speed * extra);
-                followPts.add(y + vy / speed * extra);
-            }
-        }
-        final long fingerMs = Math.max(200L, now - followDownAt);
-        final int gen = rangeGen;
-        // 指は離れている。線を消した画面が届いてから送り、開始線は焼き込まない。
-        main.postDelayed(() -> sendRecordedPath(gen, fingerMs), 80);
-    }
-
-    private void sendRecordedPath(int gen, long fingerMs) {
-        if (gen != rangeGen || !rangeMode || stitching) {
-            rangeShotBusy = false;
-            setMarkTouchable(true);
-            setButtonShown(true);
-            return;
-        }
-        if (needStartFrame && ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
-            needStartFrame = false;
-        }
+    private void releaseForFingerScroll() {
+        if (!rangeMode || stitching || rangePhase != RANGE_END || rangeEndY >= 0) return;
+        naturalScroll = true;
+        capturingScroll = false;
+        lastScrollMotion = 0;
+        final int gen = ++naturalGen;
         setMarkTouchable(false);
-        ProjectionService.watchForChange();
-        ProjectionService.setAcceptFrames(true);
-        long dur = replayPath(followPts, fingerMs);
-        final int endGen = ++scrollEndGen;
-        main.postDelayed(() -> {
-            if (endGen == scrollEndGen) endScrollCapture();
-        }, Math.min(dur + 220L, 2800L));
-    }
-
-    private long replayPath(java.util.List<Float> pts, long durationMs) {
-        if (pts.size() < 4) return 200L;
-        Path path = new Path();
-        path.moveTo(pts.get(0), pts.get(1));
-        float dist = 0f;
-        for (int i = 2; i + 1 < pts.size(); i += 2) {
-            path.lineTo(pts.get(i), pts.get(i + 1));
-            dist += (float) Math.hypot(pts.get(i) - pts.get(i - 2), pts.get(i + 1) - pts.get(i - 1));
-        }
-        long dur = Math.max(durationMs, (long) (dist / Math.max(1f, rangeScreenH) * 400f));
-        dur = Math.max(200L, Math.min(dur, 2500L));
-        GestureDescription gesture = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, dur))
-                .build();
-        dispatchGesture(gesture, null, null);
-        return dur;
-    }
-
-    private void endScrollCapture() {
-        scrollEndGen++;
+        concealVisuals();
         ProjectionService.setAcceptFrames(false);
-        boolean moved = ProjectionService.contentDidChange();
-        if (!moved) {
-            boolean forward = followY < followPrevY;
-            if (scrollByNode(forward)) {
-                ProjectionService.setAcceptFrames(true);
-                main.postDelayed(() -> {
-                    ProjectionService.setAcceptFrames(false);
-                    finishScrollResult(ProjectionService.contentDidChange());
-                }, 280);
-                return;
+        ProjectionService.watchForChange();
+        main.postDelayed(() -> {
+            if (gen != naturalGen || !naturalScroll) return;
+            if (needStartFrame && ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
+                needStartFrame = false;
             }
-        }
-        finishScrollResult(moved);
+            ProjectionService.watchForChange();
+            ProjectionService.setAcceptFrames(false);
+            capturingScroll = false;
+            setButtonShown(true);
+            if (marks != null) marks.setAlpha(1f);
+            if (markLabel != null) markLabel.setAlpha(1f);
+            pumpFingerScroll(gen);
+        }, 120);
     }
 
-    private void finishScrollResult(boolean moved) {
-        rangeShotBusy = false;
-        ProjectionService.saveHeldIfClean();
-        setMarkTouchable(true);
-        following = false;
-        ProjectionService.endWatch();
+    private void pumpFingerScroll(int gen) {
+        if (gen != naturalGen || !naturalScroll || !rangeMode || stitching) return;
+        boolean moved = ProjectionService.consumeContentChange();
+        long now = SystemClock.uptimeMillis();
         if (moved) {
             rangeScrolled = true;
+            lastScrollMotion = now;
             if (marks != null) marks.setStartAbove(true);
-        } else if (rangeMode && !stitching) {
-            toast(getString(R.string.toast_range_no_scroll));
-        }
-        if (!rangeMode || stitching) {
+            if (!capturingScroll) {
+                concealVisuals();
+                ProjectionService.setAcceptFrames(false);
+                main.postDelayed(() -> {
+                    if (gen == naturalGen && naturalScroll) {
+                        ProjectionService.setAcceptFrames(true);
+                        capturingScroll = true;
+                    }
+                }, 70);
+            }
+        } else if (capturingScroll && lastScrollMotion > 0 && now - lastScrollMotion > 500) {
+            ProjectionService.setAcceptFrames(false);
+            capturingScroll = false;
             setButtonShown(true);
-            return;
+            if (marks != null) {
+                marks.setAlpha(1f);
+                marks.setStartAbove(true);
+            }
+            if (markLabel != null) markLabel.setAlpha(1f);
         }
-        if (revealEndAfterShot || rangeEndY >= 0) {
-            revealEndAfterShot = false;
-            revealVisuals();
-            if (rangeEndY >= 0) scheduleEndPreview();
-            return;
-        }
-        revealVisuals();
+        main.postDelayed(() -> pumpFingerScroll(gen), 80);
     }
+
+    /** スクロールを止めて、ページ上の終了位置をタップできるようにする。 */
+    private void armEndPick() {
+        if (!rangeMode || stitching || rangeStartY < 0) return;
+        naturalScroll = false;
+        naturalGen++;
+        capturingScroll = false;
+        ProjectionService.setAcceptFrames(false);
+        setMarkTouchable(true);
+        revealVisuals();
+        if (rangeScrolled && marks != null) marks.setStartAbove(true);
+        if (markLabel != null) markLabel.setText(R.string.toast_range_arm_end);
+        toast(getString(R.string.toast_range_arm_end));
+    }
+
 
     private void setMarkTouchable(boolean touchable) {
         if (markLp == null || markLayer == null || !markAttached || wm == null) return;
@@ -1725,6 +1660,8 @@ public class ClipService extends AccessibilityService
         following = false;
         followLifted = false;
         needStartFrame = false;
+        naturalScroll = false;
+        naturalGen++;
         startHoldToken++;
         rangeStartY = -1;
         rangeEndY = -1;

@@ -189,6 +189,18 @@ public class ProjectionService extends Service {
         }
     }
 
+    /** 変化を一度だけ取り出す。次のコマを新しい基準にする。 */
+    static boolean consumeContentChange() {
+        ProjectionService s = instance;
+        if (s == null) return false;
+        synchronized (LOCK) {
+            boolean changed = s.contentChanged;
+            s.contentChanged = false;
+            if (changed) s.baselineSig = null;
+            return changed;
+        }
+    }
+
     static void endWatch() {
         ProjectionService s = instance;
         if (s == null) return;
