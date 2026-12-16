@@ -170,6 +170,8 @@ public class ClipService extends AccessibilityService
     private int endTapOff = -1;
     private int startBlock = -1;
     private int endBlock = -1;
+    /** 直前に対応した区間。見えている子が途中からでも、ここから続ける。 */
+    private int alignHint = -1;
     private int[] contentTops = new int[0];
     private int[] contentBottoms = new int[0];
     private int contentPlanPage = -1;
@@ -1127,6 +1129,7 @@ public class ClipService extends AccessibilityService
         startBlock = -1;
         startKey = null;
         endKey = null;
+        alignHint = -1;
         sectionPlanMin = mark.min;
         sectionPlanMax = mark.max;
         if (SectionGrid.indexed(mark.kind) && mark.max > mark.min) {
@@ -2523,7 +2526,11 @@ public class ClipService extends AccessibilityService
         if (prev == null) return next;
         if (next == null) return prev;
         int below = SectionPages.sharedEdge(prev, next, true);
-        if (below > 0 && below < next.getHeight()) {
+        if (below >= next.getHeight()) {
+            next.recycle();
+            return prev;
+        }
+        if (below > 0) {
             Bitmap extra = SectionPages.crop(next, below, next.getHeight());
             next.recycle();
             Bitmap merged = SectionPages.stack(java.util.Arrays.asList(prev, extra));
@@ -2532,7 +2539,11 @@ public class ClipService extends AccessibilityService
             return merged == null ? prev : merged;
         }
         int above = SectionPages.sharedEdge(next, prev, true);
-        if (above > 0 && above < next.getHeight()) {
+        if (above >= next.getHeight()) {
+            next.recycle();
+            return prev;
+        }
+        if (above > 0) {
             Bitmap extra = SectionPages.crop(next, 0, next.getHeight() - above);
             next.recycle();
             Bitmap merged = SectionPages.stack(java.util.Arrays.asList(extra, prev));
@@ -2613,20 +2624,58 @@ public class ClipService extends AccessibilityService
      */
     private int[] alignBlocks(String[] keys, int n) {
         int[] slots = new int[Math.max(0, n)];
-        int cursor = 0;
+        int origin = findOrigin(keys, n);
+        if (origin < 0 && alignHint >= 0) origin = alignHint;
         for (int i = 0; i < n; i++) {
             String key = i < keys.length ? keys[i] : null;
-            if (cursor < planKeys.length && sameText(planKeys[cursor], key)) {
-                slots[i] = cursor;
-                cursor++;
-            } else if (cursor > 0 && sameText(planKeys[cursor - 1], key)) {
-                slots[i] = cursor - 1;
+            int planAt = origin < 0 ? planKeys.length : origin + i;
+            if (planAt >= 0 && planAt < planKeys.length && sameSlot(planKeys[planAt], key)) {
+                slots[i] = planAt;
             } else {
-                slots[i] = insertSection(cursor, key);
-                cursor = slots[i] + 1;
+                int at = planAt < 0 ? 0 : Math.min(planAt, planKeys.length);
+                slots[i] = insertSection(at, key);
+                origin = slots[i] - i;
             }
         }
+        if (n > 0) alignHint = slots[n - 1];
         return slots;
+    }
+
+    /** 文言のある塊が、文書のどの位置から並んでいるか。見えている先頭は文書の先頭ではない。 */
+    private int findOrigin(String[] keys, int n) {
+        int bestOrigin = -1;
+        int bestScore = 0;
+        for (int i = 0; i < n; i++) {
+            String key = i < keys.length ? keys[i] : null;
+            if (isEmpty(key)) continue;
+            for (int p = 0; p < planKeys.length; p++) {
+                if (!sameText(planKeys[p], key)) continue;
+                int origin = p - i;
+                int score = 0;
+                for (int j = 0; j < n; j++) {
+                    int at = origin + j;
+                    if (at < 0 || at >= planKeys.length) continue;
+                    String other = j < keys.length ? keys[j] : null;
+                    if (isEmpty(other)) continue;
+                    if (sameText(planKeys[at], other)) score++;
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestOrigin = origin;
+                }
+            }
+        }
+        return bestScore > 0 ? bestOrigin : -1;
+    }
+
+    /** 文言の無い塊は、隣の塊と同じにしない。同じ位置の空きだけを同じ区間にする。 */
+    private static boolean sameSlot(String plan, String seen) {
+        if (isEmpty(plan) || isEmpty(seen)) return isEmpty(plan) && isEmpty(seen);
+        return plan.equals(seen);
+    }
+
+    private static boolean isEmpty(String text) {
+        return text == null || text.length() == 0;
     }
 
     private static boolean sameText(String left, String right) {
