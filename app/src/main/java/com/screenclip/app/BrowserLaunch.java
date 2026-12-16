@@ -1,6 +1,5 @@
 package com.screenclip.app;
 
-import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -114,11 +113,23 @@ final class BrowserLaunch {
         }
     }
 
+    /**
+     * 汎用の https を開く既定アプリ。claude.ai ではなく example.com を聞くので、
+     * チャットアプリのアプリリンクではなくブラウザが返る。
+     * RoleManager.getRoleHolders は公開 SDK に無い。
+     */
     private static String defaultBrowser(Context context) {
-        RoleManager roles = context.getSystemService(RoleManager.class);
-        if (roles == null) return null;
-        List<String> holders = roles.getRoleHolders(RoleManager.ROLE_BROWSER);
-        if (holders == null || holders.isEmpty()) return null;
-        return holders.get(0);
+        Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"));
+        probe.addCategory(Intent.CATEGORY_BROWSABLE);
+        ResolveInfo info;
+        try {
+            info = context.getPackageManager().resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (info == null || info.activityInfo == null) return null;
+        String pkg = info.activityInfo.packageName;
+        if (UrlOpener.isChatApp(pkg) || UrlOpener.isResolver(pkg)) return null;
+        return pkg;
     }
 }
