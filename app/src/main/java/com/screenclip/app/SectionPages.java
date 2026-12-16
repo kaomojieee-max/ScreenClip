@@ -5,7 +5,7 @@ import android.graphics.Canvas;
 
 import java.util.List;
 
-/** 区間画像を上から順に足す。フレーム同士の重なりは探さない。 */
+/** 区間画像を上から順に足す。足す高さは、測った移動量だけ。 */
 final class SectionPages {
     private SectionPages() {
     }
@@ -50,6 +50,28 @@ final class SectionPages {
             if (!borrowed) part.recycle();
         }
         return out;
+    }
+
+    static StitchMath.Shift shift(Bitmap prev, Bitmap next, int btnTop, int btnBot) {
+        if (prev == null || next == null) return null;
+        Bitmap fitted = next;
+        Bitmap scaled = null;
+        if (next.getWidth() != prev.getWidth() || next.getHeight() != prev.getHeight()) {
+            scaled = Bitmap.createScaledBitmap(next, prev.getWidth(), prev.getHeight(), true);
+            fitted = scaled;
+        }
+        int w = prev.getWidth();
+        int h = prev.getHeight();
+        int[] a = new int[w * h];
+        int[] b = new int[w * h];
+        prev.getPixels(a, 0, w, 0, 0, w, h);
+        fitted.getPixels(b, 0, w, 0, 0, w, h);
+        if (scaled != null && scaled != next) scaled.recycle();
+        return StitchMath.measure(a, b, w, h, btnTop, btnBot);
+    }
+
+    static boolean usableDown(StitchMath.Shift shift, int frameH) {
+        return shift != null && shift.confident && SectionSpan.appendedRows(frameH, shift.dy) != null;
     }
 
     static Bitmap crop(Bitmap src, int top, int bottom) {

@@ -1,47 +1,42 @@
 package com.screenclip.app;
 
-/** 画面の高さを等間隔に区切る。画像の重なりは測らない。 */
+/** 測った移動量だけを足す。指の長さから行数は決めない。 */
 final class SectionSpan {
     private SectionSpan() {
     }
 
-    /** 1区間で新しく見える行数。画面の約7割。 */
-    static int cellRows(int frameH) {
-        if (frameH <= 1) return 1;
-        return Math.max(1, frameH * 7 / 10);
+    /** 下へ dy 行進んだとき、次の画面で新しく見えた行。使えない移動なら null。 */
+    static int[] appendedRows(int frameH, int dy) {
+        if (frameH <= 1 || dy <= 4 || dy >= frameH * 85 / 100) return null;
+        return new int[]{frameH - dy, frameH};
+    }
+
+    /**
+     * 終了画面で、新しい行のうち終了タップまで。
+     * @return {top, bottom, trimPrevious}. bottom==top なら足さない。
+     *         trimPrevious は、終了が重なり側にあるとき直前の帯から削る行数。
+     */
+    static int[] endRows(int frameH, int dy, int endY) {
+        int[] added = appendedRows(frameH, dy);
+        if (added == null) return new int[]{0, 0, 0};
+        int tap = Math.max(0, Math.min(endY, frameH));
+        if (tap <= added[0]) return new int[]{0, 0, added[0] - tap};
+        return new int[]{added[0], tap, 0};
     }
 
     /** 開始タップから、その画面の下端まで。 */
     static int[] startPiece(int frameH, int startY) {
-        int y = clamp(startY, 0, Math.max(0, frameH - 1));
+        int y = Math.max(0, Math.min(startY, Math.max(0, frameH - 1)));
         int bot = frameH;
         if (bot - y < 8) y = Math.max(0, bot - 8);
         return new int[]{y, bot};
     }
 
-    /** 下へ1区間進んだ画面の、新しく見えた下側。 */
-    static int[] newStrip(int frameH) {
-        int span = cellRows(frameH);
-        return new int[]{frameH - span, frameH};
-    }
-
-    /** 終了画面の、新しい下側のうち終了タップまで。 */
-    static int[] endPiece(int frameH, int endY) {
-        int span = cellRows(frameH);
-        int top = frameH - span;
-        int bot = clamp(endY, top + 1, frameH);
-        return new int[]{top, bot};
-    }
-
     /** 同じ画面の2点のあいだ。 */
     static int[] sameScreen(int frameH, int startY, int endY) {
-        int a = clamp(Math.min(startY, endY), 0, Math.max(0, frameH - 2));
-        int b = clamp(Math.max(startY, endY), a + 1, frameH);
+        int a = Math.max(0, Math.min(Math.min(startY, endY), Math.max(0, frameH - 2)));
+        int b = Math.max(a + 1, Math.min(Math.max(startY, endY), frameH));
         if (b - a < 8) b = Math.min(frameH, a + 8);
         return new int[]{a, b};
-    }
-
-    private static int clamp(int v, int min, int max) {
-        return Math.max(min, Math.min(max, v));
     }
 }

@@ -132,6 +132,9 @@ public class ClipService extends AccessibilityService
     private int sectionToken;
     private int sectionSteps;
     private int[] sectionEndSig;
+    private Bitmap sectionEndBmp;
+    private Bitmap sectionPrev;
+    private int gestureSpan;
     private final java.util.ArrayList<Bitmap> sectionStrips = new java.util.ArrayList<>();
     /** 開始ページの保存が終わるまで、ページはスクロールさせない。 */
     private boolean anchorPending;
@@ -1645,6 +1648,15 @@ public class ClipService extends AccessibilityService
         }
         sectionStartSig = null;
         sectionEndSig = null;
+        if (sectionEndBmp != null) {
+            sectionEndBmp.recycle();
+            sectionEndBmp = null;
+        }
+        if (sectionPrev != null && sectionPrev != sectionStartBmp) {
+            sectionPrev.recycle();
+            sectionPrev = null;
+        }
+        sectionPrev = null;
         for (Bitmap b : sectionStrips) {
             if (b != null && !b.isRecycled()) b.recycle();
         }
@@ -1670,71 +1682,172 @@ public class ClipService extends AccessibilityService
         sectionStrips.clear();
         main.postDelayed(() -> {
             if (token != sectionToken || !rangeMode) return;
-            Bitmap end = ProjectionService.copyHeld();
-            sectionEndSig = end == null ? null : ProjectionService.contentSignature(end);
-            if (end != null) end.recycle();
+            sectionEndBmp = ProjectionService.copyHeld();
+            sectionEndSig = sectionEndBmp == null ? null : ProjectionService.contentSignature(sectionEndBmp);
             if (sectionStartBmp == null || !rangeScrolled
                     || ProjectionService.samePage(sectionStartSig, sectionEndSig)) {
                 deliverSectionImage(token, true);
                 return;
             }
-            rewindToStart(token);
+            android.graphics.Rect bounds = screenBounds();
+            gestureSpan = Math.max(dp(80), bounds.height() * 30 / 100);
+            sectionSteps = 0;
+            alignToStart(token, false);
         }, 200);
     }
 
-    private void rewindToStart(int token) {
+    /** 開始画面と重なるまで戻す。重なりが測れるまで先の区間は足さない。 */
+    private void alignToStart(int token, boolean seekDown) {
         if (token != sectionToken || !rangeMode) return;
-        Bitmap now = ProjectionService.copyHeld();
-        int[] sig = now == null ? null : ProjectionService.contentSignature(now);
-        if (now != null) now.recycle();
-        if (ProjectionService.samePage(sig, sectionStartSig) || sectionSteps >= 40) {
+        Bitmap live = ProjectionService.copyHeld();
+        if (live == null || sectionStartBmp == null) {
+            if (live != null) live.recycle();
+            deliverSectionImage(token, false);
+            return;
+        }
+        sectionStartBmp = fitBitmap(sectionStartBmp, live.getWidth(), live.getHeight());
+        if (sectionEndBmp != null) sectionEndBmp = fitBitmap(sectionEndBmp, live.getWidth(), live.getHeight());
+        int[] band = buttonBand(sectionStartBmp);
+        StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, live, band[0], band[1]);
+        int h = sectionStartBmp.getHeight();
+        boolean onStart = rel != null && (rel.unchanged || (rel.confident && Math.abs(rel.dy) < 8));
+        if (onStart) {
+            holdPrev(live);
+            gestureSpan = Math.max(dp(80), screenBounds().height() * 30 / 100);
             sectionSteps = 0;
-            scrollOneSection(true, () -> captureForward(token));
+            stepForward(token);
+            return;
+        }
+        if (rel != null && SectionPages.usableDown(rel, h)) {
+            int[] rows = SectionSpan.appendedRows(h, rel.dy);
+            sectionStrips.add(SectionPages.crop(live, rows[0], rows[1]));
+            holdPrev(live);
+            gestureSpan = Math.max(dp(80), screenBounds().height() * 30 / 100);
+            sectionSteps = 0;
+            stepForward(token);
+            return;
+        }
+        live.recycle();
+        if (sectionSteps >= 60) {
+            deliverSectionImage(token, false);
             return;
         }
         sectionSteps++;
-        scrollOneSection(false, () -> rewindToStart(token));
+        Bitmap snap = ProjectionService.copyHeld();
+        int[] before = snap == null ? null : ProjectionService.contentSignature(snap);
+        if (snap != null) snap.recycle();
+        scrollBy(seekDown, gestureSpan, () -> {
+            if (token != sectionToken || !rangeMode) return;
+            Bitmap after = ProjectionService.copyHeld();
+            int[] afterSig = after == null ? null : ProjectionService.contentSignature(after);
+            if (after != null) after.recycle();
+            if (ProjectionService.samePage(before, afterSig)) {
+                alignToStart(token, !seekDown);
+                return;
+            }
+            alignToStart(token, seekDown);
+        });
     }
 
-    private void captureForward(int token) {
+    /** 測れた分だけ足す。測れない移動は短くしてやり直す。 */
+    private void stepForward(int token) {
         if (token != sectionToken || !rangeMode) return;
-        Bitmap now = ProjectionService.copyHeld();
-        if (now == null) {
+        if (sectionSteps >= 60 || sectionPrev == null) {
             deliverSectionImage(token, false);
             return;
         }
-        int[] sig = ProjectionService.contentSignature(now);
-        boolean atEnd = ProjectionService.samePage(sig, sectionEndSig) || sectionSteps >= 40;
-        int frameH = now.getHeight();
-        int endY = rangeEndY < 0 ? frameH - 1 : rangeEndY * frameH / Math.max(1, rangeScreenH);
-        int[] rows = atEnd ? SectionSpan.endPiece(frameH, endY) : SectionSpan.newStrip(frameH);
-        sectionStrips.add(SectionPages.crop(now, rows[0], rows[1]));
-        now.recycle();
-        if (atEnd) {
-            deliverSectionImage(token, false);
-            return;
-        }
-        sectionSteps++;
-        scrollOneSection(true, () -> captureForward(token));
+        int tried = gestureSpan;
+        scrollBy(true, tried, () -> {
+            if (token != sectionToken || !rangeMode) return;
+            Bitmap next = ProjectionService.copyHeld();
+            if (next == null || sectionPrev == null) {
+                if (next != null) next.recycle();
+                deliverSectionImage(token, false);
+                return;
+            }
+            StitchMath.Shift shift = SectionPages.shift(sectionPrev, next, 0, 0);
+            int h = sectionPrev.getHeight();
+            if (!SectionPages.usableDown(shift, h)) {
+                next.recycle();
+                int min = Math.max(dp(48), screenBounds().height() * 12 / 100);
+                if (tried <= min) {
+                    deliverSectionImage(token, false);
+                    return;
+                }
+                gestureSpan = Math.max(min, tried / 2);
+                scrollBy(false, tried, () -> stepForward(token));
+                return;
+            }
+            int endY = rangeEndY < 0 ? h - 1 : rangeEndY * h / Math.max(1, rangeScreenH);
+            StitchMath.Shift atEnd = sectionEndBmp == null ? null
+                    : SectionPages.shift(sectionEndBmp, next, buttonBand(sectionEndBmp)[0], buttonBand(sectionEndBmp)[1]);
+            boolean ended = atEnd != null && (atEnd.unchanged || (atEnd.confident && Math.abs(atEnd.dy) < 8));
+            if (ended) {
+                int[] cut = SectionSpan.endRows(h, shift.dy, endY);
+                if (cut[2] > 0) trimLastStrip(cut[2]);
+                if (cut[1] > cut[0]) sectionStrips.add(SectionPages.crop(next, cut[0], cut[1]));
+                next.recycle();
+                deliverSectionImage(token, false);
+                return;
+            }
+            int[] rows = SectionSpan.appendedRows(h, shift.dy);
+            sectionStrips.add(SectionPages.crop(next, rows[0], rows[1]));
+            holdPrev(next);
+            gestureSpan = Math.max(dp(80), screenBounds().height() * 30 / 100);
+            sectionSteps++;
+            stepForward(token);
+        });
     }
 
-    private void scrollOneSection(boolean down, Runnable after) {
+    private Bitmap fitBitmap(Bitmap src, int w, int h) {
+        if (src == null || w <= 0 || h <= 0) return src;
+        if (src.getWidth() == w && src.getHeight() == h) return src;
+        Bitmap scaled = Bitmap.createScaledBitmap(src, w, h, true);
+        if (scaled != src) src.recycle();
+        return scaled;
+    }
+
+    private void holdPrev(Bitmap next) {
+        if (sectionPrev != null && sectionPrev != sectionStartBmp && sectionPrev != next) {
+            sectionPrev.recycle();
+        }
+        sectionPrev = next;
+    }
+
+    private void trimLastStrip(int rows) {
+        if (sectionStrips.isEmpty() || rows <= 0) return;
+        Bitmap last = sectionStrips.remove(sectionStrips.size() - 1);
+        int keep = last.getHeight() - rows;
+        if (keep > 0) sectionStrips.add(SectionPages.crop(last, 0, keep));
+        if (!last.isRecycled()) last.recycle();
+    }
+
+    private int[] buttonBand(Bitmap bmp) {
+        if (bmp == null || lp == null || rangeScreenH <= 0) return new int[]{0, 0};
+        int top = lp.y * bmp.getHeight() / rangeScreenH;
+        int bot = (lp.y + Math.max(1, lp.height)) * bmp.getHeight() / rangeScreenH;
+        top = Math.max(0, Math.min(top, bmp.getHeight()));
+        bot = Math.max(top, Math.min(bot, bmp.getHeight()));
+        return new int[]{top, bot};
+    }
+
+    private void scrollBy(boolean down, int span, Runnable after) {
         android.graphics.Rect b = screenBounds();
-        int span = SectionSpan.cellRows(b.height());
+        int travel = Math.max(dp(36), Math.min(span, b.height() * 70 / 100));
         int x = Math.max(1, b.width() / 2);
         int y0 = down ? b.height() * 3 / 4 : b.height() / 4;
-        int y1 = down ? y0 - span : y0 + span;
+        int y1 = down ? y0 - travel : y0 + travel;
         y1 = Math.max(dp(40), Math.min(b.height() - dp(40), y1));
         Path path = new Path();
         path.moveTo(x, y0);
         path.lineTo(x, y1);
         GestureDescription gesture = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 380))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 460))
                 .build();
         boolean started = dispatchGesture(gesture, new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription gestureDescription) {
-                main.postDelayed(after, 280);
+                main.postDelayed(after, 320);
             }
 
             @Override
