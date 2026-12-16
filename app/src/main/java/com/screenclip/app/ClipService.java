@@ -129,8 +129,6 @@ public class ClipService extends AccessibilityService
     private boolean anchorSaved;
     /** 開始ページの保存が終わるまで、ページはスクロールさせない。 */
     private boolean anchorPending;
-    /** API 33 以上で、指の実座標を見てスクロールはページへ渡す。 */
-    private Object pageTouches;
     private int naturalGen;
     private long lastScrollMotion;
     private int scrollEndGen;
@@ -700,7 +698,7 @@ public class ClipService extends AccessibilityService
                             rememberPosition();
                         }
                     } else if (rangeMode) {
-                        if (naturalScroll) toast(getString(R.string.toast_range_tap_end));
+                        if (naturalScroll && rangeStartY >= 0) armEndPick();
                         else toast(getString(R.string.toast_range_tap_start));
                     } else if (busy || stitching) {
                         toast(getString(R.string.toast_busy));
@@ -1553,12 +1551,9 @@ public class ClipService extends AccessibilityService
         }
         setButtonShown(true);
         setMarkTouchable(false);
-        if (!enableLiveTouches()) {
-            toast(getString(R.string.toast_range_touch_retry));
-        }
         ProjectionService.watchForChange();
         ProjectionService.setAcceptFrames(true);
-        toast(getString(R.string.toast_range_scroll_free));
+        toast(getString(R.string.toast_range_scroll_button));
         pumpFingerScroll(gen);
     }
 
@@ -1571,35 +1566,12 @@ public class ClipService extends AccessibilityService
         main.postDelayed(() -> pumpFingerScroll(gen), 80);
     }
 
-    /**
-     * 指の実座標はサービスのジェスチャーとして届く。動いたらそのジェスチャーをページへ渡す。
-     * タッチ画面のソースは消費しない。
-     */
-    private boolean enableLiveTouches() {
-        if (Build.VERSION.SDK_INT < 33) return false;
-        try {
-            if (pageTouches == null) pageTouches = PageTouches.attach(this);
-            else ((PageTouches) pageTouches).resume();
-            return true;
-        } catch (RuntimeException ex) {
-            Log.w(TAG, "live touch", ex);
-            stopWatchingTouches();
-            return false;
-        }
-    }
-
+    /** 探索モードと、タッチを消費する監視は付けない。残っていたら消す。 */
     private void stopWatchingTouches() {
-        if (pageTouches != null) {
-            try {
-                ((PageTouches) pageTouches).pause();
-            } catch (RuntimeException ex) {
-                Log.w(TAG, "live touch off", ex);
-            }
-        }
         clearTouchFlags();
     }
 
-    void clearTouchFlags() {
+    private void clearTouchFlags() {
         try {
             AccessibilityServiceInfo info = getServiceInfo();
             if (info == null) return;
@@ -1614,26 +1586,24 @@ public class ClipService extends AccessibilityService
         }
     }
 
-    boolean endTapOpen() {
-        return naturalScroll && rangeMode && !stitching && !anchorPending
-                && rangePhase == RANGE_END && rangeEndY < 0;
-    }
-
-    void deliverEndTap(float rawY) {
-        if (endTapOpen()) onRangePoint(rawY);
-    }
-
-    boolean fingerDownOnButton(float x, float y) {
-        return buttonContains(x, y);
-    }
-
-    int touchSlopPx() {
-        return ViewConfiguration.get(this).getScaledTouchSlop();
-    }
-
-    private boolean buttonContains(float x, float y) {
-        if (button == null || lp == null || button.getAlpha() < 0.01f) return false;
-        return x >= lp.x && x < lp.x + lp.width && y >= lp.y && y < lp.y + lp.height;
+    /** スクロールを止め、ページ上の終了位置をそのままタップできるようにする。 */
+    private void armEndPick() {
+        if (!rangeMode || stitching || rangeStartY < 0) return;
+        naturalScroll = false;
+        naturalGen++;
+        capturingScroll = false;
+        ProjectionService.setAcceptFrames(false);
+        setMarkTouchable(true);
+        if (marks != null) {
+            marks.setAlpha(1f);
+            marks.setStart(rangeStartY);
+        }
+        if (markLabel != null) {
+            markLabel.setAlpha(1f);
+            markLabel.setText(R.string.toast_range_arm_end);
+        }
+        setButtonShown(true);
+        toast(getString(R.string.toast_range_arm_end));
     }
 
     private void setMarkTouchable(boolean touchable) {
