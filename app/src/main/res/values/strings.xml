@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">スクショクリップ</string>
     <string name="a11y_label">スクショクリップ</string>
-    <string name="a11y_description">画面に小さなボタンを表示します。1回タップで今の画面を撮ります。3回タップのあと、開始位置と終了位置を画面上でタップした範囲を撮ってクリップボードにコピーします（ギャラリーには保存しません）。あいだにスクロールもできます。設定したチャットURLがあれば、そのチャットに貼り付けて送信します。</string>
+    <string name="a11y_description">画面に小さなボタンを表示します。1回タップで今の画面を撮ります。3回タップのあと、開始位置をタップし、必要なだけスクロールして終了位置をタップすると、そのあいだを1枚の縦長画像にしてクリップボードにコピーします（ギャラリーには保存しません）。設定したチャットURLがあれば、そのチャットに貼り付けて送信します。</string>
 
     <string name="start">開始</string>
     <string name="stop">終了</string>
@@ -20,7 +20,7 @@
     <string name="clear_url">消去</string>
     <string name="auto_send">送信ボタンまで自動で押す</string>
     <string name="return_back">送信後に元のアプリへ戻る</string>
-    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）。「URLを開く」なら、保存のあとチャットを開きます\n・2回タップ → 何もしません\n・3回タップ → 開始位置をタップ。必要ならスクロールし、終了位置をタップ\n・処理中はボタンの中で「・・・」が順番に浮かびます。送信中は矢印が少し持ち上がります\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
+    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）。「URLを開く」なら、保存のあとチャットを開きます\n・2回タップ → 何もしません\n・3回タップ → 開始位置をタップ。指でスクロールし、終了位置をタップ（途中も含めて1枚）\n・処理中はボタンの中で「・・・」が順番に浮かびます。送信中は矢印が少し持ち上がります\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
 
     <string name="section_look">ボタンの見た目</string>
     <string name="look_help">色・大きさ・形・アイコン・透明度。プレビューの通り、表示中のボタンにもすぐ反映されます。</string>
@@ -54,16 +54,17 @@
     <string name="dismiss_desc">ここにドロップすると終了</string>
     <string name="toast_range_start">範囲の開始位置をタップしてください</string>
     <string name="toast_range_tap_start">画面の上で、範囲の開始位置をタップしてください</string>
-    <string name="toast_range_tap_end">終了位置をタップしてください。指を動かすとスクロールします</string>
+    <string name="toast_range_tap_end">終了位置をタップしてください。指を動かすと、その動きでスクロールします</string>
     <string name="range_hint_start">開始位置をタップ</string>
     <string name="range_hint_end">終了位置をタップ（指を動かすとスクロール）</string>
     <string name="toast_range_stitching">画像をつないでいます</string>
     <string name="toast_range_empty">範囲の画像を作れませんでした</string>
     <string name="toast_range_shot_fail">範囲の画像を撮れませんでした（%1$d）。終了位置をもう一度タップしてください</string>
-    <string name="toast_range_partial">スクロールの途中を撮りきれなかったので、終了位置の画面だけ切り出します</string>
+    <string name="toast_range_partial">スクロールの途中が飛んだので、画像は保存していません</string>
+    <string name="toast_range_gap">スクロールが速すぎて途中が飛びました。画像は保存していません。開始から、もう少しゆっくりスクロールしてください</string>
     <string name="toast_range_no_scroll">この画面はここからスクロールできません。同じ画面なら、終了位置をタップすれば切れます</string>
     <string name="toast_range_cut_empty">画面を切り替えたときに収録が止まり、画像が残りませんでした。範囲撮影の許可は「画面全体」にしてください</string>
-    <string name="toast_range_limit">長くなりすぎたので、タップするとここまでを送ります</string>
+    <string name="toast_range_limit">長すぎたので、開始位置からここまでを1枚にしました</string>
 
     <string name="status_off">ユーザー補助がオフです。\n「開始」を押すと設定画面が開くので、「スクショクリップ」をオンにしてください。\n（オンにできない場合は、下の「アプリ情報を開く」→ 右上︙ →「制限付き設定を許可」）</string>
     <string name="status_running">動作中：画面のボタンでスクショをコピーします。</string>

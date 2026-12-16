@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
 
 /** 保存したフレームを順に読み、StitchMath で 1 枚の縦長画像にする。 */
@@ -58,5 +60,99 @@ final class RangeAssembler {
         } catch (OutOfMemoryError e) {
             return null;
         }
+    }
+
+    static final class Built {
+        final Bitmap bitmap;
+        final boolean gap;
+        final boolean capped;
+        final int frames;
+
+        Built(Bitmap bitmap, boolean gap, boolean capped, int frames) {
+            this.bitmap = bitmap;
+            this.gap = gap;
+            this.capped = capped;
+            this.frames = frames;
+        }
+    }
+
+    /**
+     * 保存済み JPEG を1枚ずつつなぐ。途中が飛ぶときは画像を作らない。
+     * スクロールしていないときは、最後の画面の開始と終了のあいだだけを切る。
+     */
+    static Built build(List<Shot> shots, int startY, int endY, int screenH,
+                       boolean scrolled, boolean haveEnd) {
+        StitchMath.Tape tape = new StitchMath.Tape();
+        for (Shot shot : shots) {
+            if (shot == null || shot.file == null || !shot.file.isFile()) continue;
+            Bitmap bmp = BitmapFactory.decodeFile(shot.file.getAbsolutePath());
+            if (bmp == null) continue;
+            if (tape.started() && (bmp.getWidth() != tape.width() || bmp.getHeight() != tape.frameH())) {
+                Bitmap scaled = Bitmap.createScaledBitmap(bmp, tape.width(), tape.frameH(), true);
+                if (scaled != bmp) bmp.recycle();
+                bmp = scaled;
+            }
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int[] px = new int[w * h];
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            bmp.recycle();
+            tape.add(px, w, h, shot.clean, 0, 0);
+        }
+        if (!tape.started()) return new Built(null, false, false, 0);
+        if (tape.hasGap() || (scrolled && tape.frames() < 2)) {
+            return new Built(null, true, tape.capped(), tape.frames());
+        }
+        int fh = tape.frameH();
+        int ph = tape.panoramaHeight();
+        int sy = scale(startY, screenH, fh);
+        int ey = scale(haveEnd ? endY : fh - 1, screenH, fh);
+        int top;
+        int bottom;
+        if (!scrolled || tape.frames() < 2) {
+            int[] rows = RangeSpan.rows(fh, fh, sy, ey, false);
+            top = rows[0];
+            bottom = rows[1];
+        } else if (tape.capped() || !haveEnd) {
+            top = Math.max(0, Math.min(sy, Math.max(0, ph - 2)));
+            bottom = ph;
+        } else {
+            int[] rows = RangeSpan.rows(ph, fh, sy, ey, true);
+            top = rows[0];
+            bottom = rows[1];
+        }
+        try {
+            return new Built(bitmapOf(tape, top, bottom), false, tape.capped() || !haveEnd, tape.frames());
+        } catch (OutOfMemoryError e) {
+            tape.markCapped();
+            int mid = top + Math.max(1, (bottom - top) / 2);
+            try {
+                return new Built(bitmapOf(tape, top, mid), false, true, tape.frames());
+            } catch (OutOfMemoryError again) {
+                return new Built(null, false, true, tape.frames());
+            }
+        }
+    }
+
+    private static Bitmap bitmapOf(StitchMath.Tape tape, int top, int bottom) {
+        short[] px = tape.crop(top, bottom);
+        int w = tape.width();
+        int h = w <= 0 ? 0 : px.length / w;
+        if (w <= 0 || h <= 0) return null;
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+        ByteBuffer buf = ByteBuffer.allocate(px.length * 2);
+        buf.order(ByteOrder.nativeOrder());
+        buf.asShortBuffer().put(px);
+        buf.rewind();
+        bmp.copyPixelsFromBuffer(buf);
+        return bmp;
+    }
+
+    private static int scale(int screenY, int screenH, int frameH) {
+        if (screenH <= 0 || frameH <= 1) return 0;
+        long y = (long) screenY * frameH / screenH;
+        if (y < 0) return 0;
+        if (y > frameH - 1) return frameH - 1;
+        return (int) y;
     }
 }

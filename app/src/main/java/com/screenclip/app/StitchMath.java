@@ -88,6 +88,11 @@ final class StitchMath {
         private int minCursor;
         private int maxEnd;
         private boolean started;
+        private boolean gap;
+
+        boolean hasGap() {
+            return gap;
+        }
 
         void add(int[] pixels, int width, int height, boolean clean, int btnTop, int btnBot) {
             if (!started) {
@@ -101,7 +106,11 @@ final class StitchMath {
                 return;
             }
             Shift shift = measure(prev, pixels, w, h, btnTop, btnBot);
-            if (shift.unchanged || !shift.confident) return;
+            if (shift.unchanged) return;
+            if (!shift.confident) {
+                gap = true;
+                return;
+            }
             if (content == null) {
                 header = shift.header;
                 footer = shift.footer;
@@ -321,5 +330,224 @@ final class StitchMath {
 
     private static int lum(int p) {
         return (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) / 10;
+    }
+
+    /**
+     * フレームを1枚ずつ足し、縦長の結果だけを RGB565 で持つ。
+     * 全フレームの ARGB は持たない。上限を超えたら、そこまでを確定して打ち切る。
+     */
+    static final class Tape {
+        static final int MAX_PIXELS = 48_000_000;
+        private final int maxPixels;
+        private final java.util.ArrayDeque<short[]> strips = new java.util.ArrayDeque<>();
+        private int w;
+        private int h;
+        private int header = -1;
+        private int footer = -1;
+        private int[] first;
+        private int[] prev;
+        private int contentH;
+        private int rowCount;
+        private int pixelsUsed;
+        private int cursor;
+        private int minCursor;
+        private int maxEnd;
+        private int frames;
+        private boolean started;
+        private boolean contentReady;
+        private boolean gap;
+        private boolean capped;
+
+        Tape() {
+            this(MAX_PIXELS);
+        }
+
+        Tape(int maxPixels) {
+            this.maxPixels = Math.max(1, maxPixels);
+        }
+
+        boolean started() {
+            return started;
+        }
+
+        boolean hasGap() {
+            return gap;
+        }
+
+        boolean capped() {
+            return capped;
+        }
+
+        void markCapped() {
+            capped = true;
+        }
+
+        int frames() {
+            return frames;
+        }
+
+        int width() {
+            return w;
+        }
+
+        int frameH() {
+            return h;
+        }
+
+        int panoramaHeight() {
+            if (!started) return 0;
+            int contentRows = contentReady ? rowCount : Math.max(0, h - header - footer);
+            return header + contentRows + footer;
+        }
+
+        void add(int[] pixels, int width, int height, boolean clean, int btnTop, int btnBot) {
+            frames++;
+            if (!started) {
+                started = true;
+                w = width;
+                h = height;
+                first = pixels;
+                prev = pixels;
+                header = Math.max(0, h / 16);
+                footer = Math.max(0, h / 20);
+                return;
+            }
+            if (capped || gap) return;
+            if (width != w || height != h) {
+                gap = true;
+                return;
+            }
+            Shift shift = measure(prev, pixels, w, h, btnTop, btnBot);
+            if (shift.unchanged) return;
+            if (!shift.confident) {
+                gap = true;
+                return;
+            }
+            if (!contentReady) {
+                header = shift.header;
+                footer = shift.footer;
+                contentH = h - header - footer;
+                if (contentH < 1) {
+                    gap = true;
+                    return;
+                }
+                appendArgb(first, header, contentH);
+                contentReady = true;
+                maxEnd = rowCount;
+                if (capped) return;
+            }
+            int newCursor = cursor + shift.dy;
+            int newEnd = newCursor + contentH;
+            if (newEnd > maxEnd) {
+                int add = newEnd - maxEnd;
+                int src = h - footer - add;
+                if (src < 0 || add > h) {
+                    gap = true;
+                    return;
+                }
+                int[] slice = take(pixels, w, src, add, prev, shift.dy, btnTop, btnBot, clean);
+                appendArgb(slice, 0, add);
+                maxEnd = newEnd;
+                if (capped) return;
+            }
+            if (newCursor < minCursor) {
+                int add = minCursor - newCursor;
+                if (add > h) {
+                    gap = true;
+                    return;
+                }
+                int[] slice = take(pixels, w, header, add, prev, shift.dy, btnTop, btnBot, clean);
+                prependArgb(slice, 0, add);
+                minCursor = newCursor;
+            }
+            cursor = newCursor;
+            prev = pixels;
+        }
+
+        /** パノラマの [top, bottom) を RGB565 で返す。 */
+        short[] crop(int top, int bottom) {
+            int ph = panoramaHeight();
+            if (ph <= 0 || w <= 0) return new short[0];
+            if (top < 0) top = 0;
+            if (bottom > ph) bottom = ph;
+            if (bottom <= top) bottom = Math.min(ph, top + 1);
+            int n = bottom - top;
+            short[] out = new short[n * w];
+            int contentRows = contentReady ? rowCount : Math.max(0, h - header - footer);
+            int footerStart = header + contentRows;
+            int stripRow = 0;
+            java.util.Iterator<short[]> it = strips.iterator();
+            short[] strip = it.hasNext() ? it.next() : null;
+            int stripRows = strip == null ? 0 : strip.length / Math.max(1, w);
+            int stripPos = 0;
+            for (int r = 0; r < n; r++) {
+                int row = top + r;
+                int dest = r * w;
+                if (row < header) {
+                    packRow(first, row, out, dest);
+                } else if (row >= footerStart) {
+                    packRow(prev, (h - footer) + (row - footerStart), out, dest);
+                } else if (!contentReady) {
+                    packRow(first, header + (row - header), out, dest);
+                } else {
+                    int want = row - header;
+                    while (strip != null && stripRows > 0 && stripRow + stripRows <= want) {
+                        stripRow += stripRows;
+                        strip = it.hasNext() ? it.next() : null;
+                        stripRows = strip == null ? 0 : strip.length / w;
+                        stripPos = 0;
+                    }
+                    if (strip == null) continue;
+                    stripPos = want - stripRow;
+                    System.arraycopy(strip, stripPos * w, out, dest, w);
+                }
+            }
+            return out;
+        }
+
+        private void appendArgb(int[] src, int y, int rows) {
+            rows = fit(rows);
+            if (rows <= 0) return;
+            short[] packed = new short[rows * w];
+            for (int r = 0; r < rows; r++) packRow(src, y + r, packed, r * w);
+            strips.addLast(packed);
+            rowCount += rows;
+            pixelsUsed += rows * w;
+        }
+
+        private void prependArgb(int[] src, int y, int rows) {
+            rows = fit(rows);
+            if (rows <= 0) return;
+            short[] packed = new short[rows * w];
+            for (int r = 0; r < rows; r++) packRow(src, y + r, packed, r * w);
+            strips.addFirst(packed);
+            rowCount += rows;
+            pixelsUsed += rows * w;
+        }
+
+        private int fit(int rows) {
+            long room = maxPixels - pixelsUsed - (long) h * w;
+            if (room <= 0) {
+                capped = true;
+                return 0;
+            }
+            int allow = (int) Math.min(rows, room / Math.max(1, w));
+            if (allow < rows) capped = true;
+            return Math.max(0, allow);
+        }
+
+        private void packRow(int[] src, int y, short[] dest, int destPos) {
+            if (src == null || y < 0 || destPos < 0 || destPos + w > dest.length) return;
+            int base = y * w;
+            if (base < 0 || base + w > src.length) return;
+            for (int x = 0; x < w; x++) dest[destPos + x] = pack(src[base + x]);
+        }
+
+        private static short pack(int p) {
+            int r = (p >> 16) & 255;
+            int g = (p >> 8) & 255;
+            int b = p & 255;
+            return (short) (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+        }
     }
 }

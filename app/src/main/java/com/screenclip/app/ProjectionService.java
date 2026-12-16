@@ -41,9 +41,10 @@ public class ProjectionService extends Service {
     private static final String TAG = "ScreenClip";
     private static final String CHANNEL = "projection";
     private static final int NOTE_ID = 41;
-    private static final int MAX_FRAMES = 120;
-    private static final long MIN_GAP_MS = 120;
-    private static final int MAX_WIDTH = 1080;
+    private static final int MAX_FRAMES = 700;
+    private static final long MIN_GAP_MS = 80;
+    /** 50画面分をメモリに載せるため、横は640に落とす。 */
+    private static final int MAX_WIDTH = 640;
 
     interface Listener {
         void onReady();
@@ -77,6 +78,7 @@ public class ProjectionService extends Service {
     private int screenW;
     private int screenH;
     private volatile boolean recording;
+    private volatile boolean acceptFrames;
     private volatile boolean hideOccluder = true;
     private final List<RangeAssembler.Shot> shots = new ArrayList<>();
     private long lastSave;
@@ -107,6 +109,12 @@ public class ProjectionService extends Service {
         ProjectionService s = instance;
         if (s == null || s.reader == null) return false;
         return s.begin(dir);
+    }
+
+    /** false のあいだは、線が見えているコマを保存しない。 */
+    static void setAcceptFrames(boolean accept) {
+        ProjectionService s = instance;
+        if (s != null) s.acceptFrames = accept;
     }
 
     static void setHideOccluder(boolean hide) {
@@ -232,6 +240,7 @@ public class ProjectionService extends Service {
                 }
                 return;
             }
+            if (!acceptFrames) return;
             long now = SystemClock.uptimeMillis();
             if (saved > 0 && now - lastSave < MIN_GAP_MS) return;
             boolean clean = hideOccluder;
@@ -242,7 +251,7 @@ public class ProjectionService extends Service {
                 return;
             }
             File dir = recordDir();
-            File file = new File(dir, String.format(java.util.Locale.US, "f_%03d.jpg", saved));
+            File file = new File(dir, String.format(java.util.Locale.US, "f_%04d.jpg", saved));
             try (FileOutputStream out = new FileOutputStream(file)) {
                 if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
                     //noinspection ResultOfMethodCallIgnored
@@ -288,6 +297,7 @@ public class ProjectionService extends Service {
             lastSave = 0;
             limitTold = false;
             hideOccluder = true;
+            acceptFrames = false;
             recording = true;
         }
         return true;

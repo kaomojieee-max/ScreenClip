@@ -28,7 +28,6 @@ final class RangeMarksView extends View {
 
     void setStart(int screenY) {
         startY = screenY;
-        startAbove = false;
         invalidate();
     }
 
@@ -39,6 +38,13 @@ final class RangeMarksView extends View {
 
     void clearEnd() {
         endY = -1;
+        invalidate();
+    }
+
+    void clearAll() {
+        startY = -1;
+        endY = -1;
+        startAbove = false;
         invalidate();
     }
 
