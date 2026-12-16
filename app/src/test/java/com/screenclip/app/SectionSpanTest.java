@@ -21,11 +21,11 @@ public class SectionSpanTest {
         int[] inOverlap = SectionSpan.joinedRows(1000, 300, true, 100, true);
         expect(inOverlap != null && inOverlap[0] == inOverlap[1], "end inside the overlap adds nothing");
         expect(SectionSpan.joinedRows(1000, 0, false, 400, true) == null, "an unmeasured screen is not pasted whole");
-        expect(SectionSpan.seamKind(false, 0.45, 200, 1000) == SectionSpan.SEAM_UNCERTAIN, "a weak match is not a full page");
+        expect(SectionSpan.seamKind(false, 0.10, 0, 1000) == SectionSpan.SEAM_UNCERTAIN, "a low correlation is not proof of a gap");
+        expect(SectionSpan.verifiedSeam(1000, 800, true) == null, "a shift past the search window is not a seam");
         expect(SectionSpan.seamKind(true, 0.95, 300, 1000) == SectionSpan.SEAM_OVERLAP, "a measured overlap");
-        expect(SectionSpan.seamKind(false, 0.10, 0, 1000) == SectionSpan.SEAM_SEPARATE, "confirmed no shared content");
-        int[] fresh = SectionSpan.separateRows(1000, 400, true);
-        expect(fresh != null && fresh[0] == 0 && fresh[1] == 400, "a separate page is cut at the end tap");
+        int[] seam = SectionSpan.verifiedSeam(1000, 300, true);
+        expect(seam != null && seam[0] == 700 && seam[1] == 1000, "verified seam is only the new rows");
         int[] tallA = SectionSpan.joinedRows(1000, 400, true, 1000, false);
         int[] tallB = SectionSpan.joinedRows(1000, 400, true, 1000, false);
         expect(tallA != null && tallB != null

@@ -76,6 +76,19 @@ final class SectionGrid {
         return edges;
     }
 
+    /**
+     * 覚えた境目のあいだで、1画面より小さく動いた分だけを返す。
+     * 1画面以上の移動は、あいだに写っていない内容があり得るので足さない。
+     * @return 上の画面の行 {top, bottom}。使えなければ null。
+     */
+    static int[] offsetSeam(int[] joints, int coveredFrom, int newTop, int frameH) {
+        if (joints == null || joints.length < 2 || frameH <= 1) return null;
+        if (!insidePlan(joints, coveredFrom) || !insidePlan(joints, newTop)) return null;
+        int dy = coveredFrom - newTop;
+        if (dy <= 4 || dy >= frameH) return null;
+        return new int[]{0, dy};
+    }
+
     static boolean insidePlan(int[] joints, int pos) {
         if (joints == null || joints.length < 2) return false;
         int lo = Math.min(joints[0], joints[joints.length - 1]);

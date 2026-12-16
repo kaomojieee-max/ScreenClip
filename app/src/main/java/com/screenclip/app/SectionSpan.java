@@ -7,17 +7,23 @@ final class SectionSpan {
 
     static final int SEAM_UNCERTAIN = 0;
     static final int SEAM_OVERLAP = 1;
-    static final int SEAM_SEPARATE = 2;
 
     /**
-     * 重なりが測れたときだけ OVERLAP。相関がとても低いときだけ SEPARATE。
-     * 測れなかっただけなら UNCERTAIN で、画面全体は足さない。
+     * 探索範囲の中で重なりが確定したときだけ OVERLAP。
+     * 相関が低いだけでは、重なっていないことにはしない。
+     * 探索は画面の約75%までなので、それより大きいずれは確定しない。
      */
     static int seamKind(boolean confident, double ncc, int dy, int frameH) {
-        if (frameH <= 1) return SEAM_UNCERTAIN;
-        if (dy > 4 && dy < frameH && (confident || ncc >= 0.55)) return SEAM_OVERLAP;
-        if (!confident && ncc >= 0 && ncc < 0.30) return SEAM_SEPARATE;
-        return SEAM_UNCERTAIN;
+        if (verifiedSeam(frameH, dy, confident) == null) return SEAM_UNCERTAIN;
+        return SEAM_OVERLAP;
+    }
+
+    /** 重なりが探索範囲の内側で確定した行。確定しなければ null。画面全体は返さない。 */
+    static int[] verifiedSeam(int frameH, int dy, boolean confident) {
+        if (!confident || frameH <= 1) return null;
+        int limit = frameH * 70 / 100;
+        if (dy <= 4 || dy > limit) return null;
+        return new int[]{frameH - dy, frameH};
     }
 
     /** 重なりが測れたとき、下の画面の新しい行だけ。測れていなければ null。 */
@@ -32,15 +38,6 @@ final class SectionSpan {
         }
         if (bot <= top) return null;
         return new int[]{top, bot};
-    }
-
-    /** 重なっていないと確かめられたときだけ、上端から足す。終了タップより下は入れない。 */
-    static int[] separateRows(int frameH, int endY, boolean isEnd) {
-        if (frameH <= 1) return null;
-        int bot = frameH;
-        if (isEnd) bot = Math.max(0, Math.min(Math.max(endY, 0), frameH));
-        if (bot <= 0) return new int[]{0, 0};
-        return new int[]{0, bot};
     }
 
     /** 下へ dy 行進んだとき、次の画面で新しく見えた行。使えない移動なら null。 */
