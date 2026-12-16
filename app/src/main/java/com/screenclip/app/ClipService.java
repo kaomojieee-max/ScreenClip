@@ -203,6 +203,9 @@ public class ClipService extends AccessibilityService
     /** 終了を開始の隣に置かず、ページを開始側から順に積む。 */
     private boolean pageWalk;
     private final java.util.ArrayList<Bitmap> pageTowardStart = new java.util.ArrayList<>();
+    /** 終了のページの画像の中で、終了をタップした行。画像が伸びても、この内容の位置。 */
+    private int endTapRow = -1;
+    private Bitmap endPage;
     /** 重ならない画面を残したまま、飛ばした画面を戻って探している。 */
     private boolean fillingGap;
     /** 開始まで、区間を飛ばさず戻れた。 */
@@ -3760,7 +3763,10 @@ public class ClipService extends AccessibilityService
             endBlock = -1;
             endKey = null;
             pageTowardStart.clear();
-            pageTowardStart.add(sectionEndBmp.copy(Bitmap.Config.ARGB_8888, false));
+            Bitmap end = sectionEndBmp.copy(Bitmap.Config.ARGB_8888, false);
+            endPage = end;
+            endTapRow = tapOnScreen(end.getHeight(), rangeEndY);
+            pageTowardStart.add(end);
             return;
         }
         if (lastSlots.length == 0 || captureStep == 0) return;
@@ -3913,7 +3919,7 @@ public class ClipService extends AccessibilityService
             return;
         }
         sectionSteps++;
-        boolean same = probeBmp != null && framesLink(probeBmp, earlier);
+        boolean same = probeBmp != null && samePage(probeBmp, earlier);
         int min = dp(36);
         boolean onePage = probeSpan <= min + dp(8);
         if (same) {
@@ -3965,11 +3971,17 @@ public class ClipService extends AccessibilityService
     private void extendHead(Bitmap frame) {
         if (pageTowardStart.isEmpty() || frame == null) return;
         Bitmap head = pageTowardStart.get(0);
-        if (head == null || head.isRecycled() || !framesLink(head, frame)) return;
+        if (head == null || head.isRecycled() || !samePage(head, frame)) return;
+        boolean end = head == endPage;
+        int oldH = head.getHeight();
+        int below = SectionPages.sharedEdge(head, frame, true);
+        int above = below > 0 ? 0 : SectionPages.sharedEdge(frame, head, true);
         Bitmap copy = head.copy(Bitmap.Config.ARGB_8888, false);
         Bitmap extra = frame.copy(Bitmap.Config.ARGB_8888, false);
         Bitmap grown = extendShot(copy, extra);
         if (grown != null && grown != head) {
+            if (end && above > 0 && grown.getHeight() > oldH) endTapRow += grown.getHeight() - oldH;
+            if (end) endPage = grown;
             if (head != sectionStartBmp && head != sectionEndBmp && head != sectionPrev && !head.isRecycled()) {
                 head.recycle();
             }
@@ -3977,6 +3989,27 @@ public class ClipService extends AccessibilityService
         } else if (copy != null && copy != head && !copy.isRecycled()) {
             copy.recycle();
         }
+    }
+
+    /** 画面上のタップを、そのときの画像の行にする。伸びたあとの高さでは割らない。 */
+    private int tapOnScreen(int imageH, int screenY) {
+        int row = rangeScreenH <= 0 ? screenY : screenY * imageH / Math.max(1, rangeScreenH);
+        if (row < 1) row = 1;
+        if (row > imageH) row = imageH;
+        return row;
+    }
+
+    /** 余白が多くても、少し動いただけなら同じページ。画素が少しでも同じ行なら同じ。 */
+    private boolean samePage(Bitmap left, Bitmap right) {
+        if (left == null || right == null) return false;
+        if (framesLink(left, right)) return true;
+        if (SectionPages.sharedEdge(left, right, true) >= 24) return true;
+        if (SectionPages.sharedEdge(right, left, true) >= 24) return true;
+        int[] band = buttonBand(left);
+        StitchMath.Shift rel = SectionPages.shift(left, right, band[0], band[1]);
+        if (rel == null) return false;
+        int h = Math.max(1, left.getHeight());
+        return Math.abs(rel.dy) > 0 && Math.abs(rel.dy) < h / 2 && rel.ncc >= 0.35;
     }
 
     /** 開始の画面から、あいだのページを順に、終了の画面まで積む。 */
@@ -3994,22 +4027,79 @@ public class ClipService extends AccessibilityService
             if (endBelow) sectionStrips.add(SectionPages.crop(sectionStartBmp, tap, h));
             else if (tap > 1) sectionStrips.add(SectionPages.crop(sectionStartBmp, 0, tap));
         }
+        if (!pagesSolid()) {
+            abandonSection(token);
+            return;
+        }
         for (int i = 0; i < pageTowardStart.size(); i++) {
             Bitmap page = pageTowardStart.get(i);
             if (page == null || page.isRecycled()) continue;
-            if (i == 0 && sectionStartBmp != null && framesLink(sectionStartBmp, page)) continue;
             boolean last = i == pageTowardStart.size() - 1;
-            if (!last) {
-                sectionStrips.add(page.copy(Bitmap.Config.ARGB_8888, false));
+            Bitmap piece = page;
+            if (last) {
+                int h = page.getHeight();
+                int tap = page == endPage && endTapRow > 0 ? endTapRow : tapOnScreen(h, rangeEndY);
+                tap = Math.max(1, Math.min(tap, h));
+                piece = endBelow ? SectionPages.crop(page, 0, tap) : SectionPages.crop(page, tap, h);
+            }
+            if (i == 0 && sectionStartBmp != null && samePage(sectionStartBmp, page)) {
+                Bitmap extra = pageRest(sectionStartBmp, piece, endBelow);
+                if (piece != page && extra != piece && !piece.isRecycled()) piece.recycle();
+                if (extra != null) sectionStrips.add(extra);
                 continue;
             }
-            int h = page.getHeight();
-            int tap = rangeScreenH <= 0 ? rangeEndY : rangeEndY * h / Math.max(1, rangeScreenH);
-            tap = Math.max(1, Math.min(tap, h));
-            if (endBelow) sectionStrips.add(SectionPages.crop(page, 0, tap));
-            else sectionStrips.add(SectionPages.crop(page, tap, h));
+            if (last) sectionStrips.add(piece);
+            else sectionStrips.add(page.copy(Bitmap.Config.ARGB_8888, false));
         }
         deliverSectionImage(token, false);
+    }
+
+    /** 開始の画面より先の続きだけ。開始タップより上は、開始の切り抜き側で外してある。 */
+    private Bitmap pageRest(Bitmap start, Bitmap page, boolean pageIsBelow) {
+        int overlap = pageIsBelow
+                ? SectionPages.sharedEdge(start, page, true)
+                : SectionPages.sharedEdge(page, start, true);
+        if (overlap >= page.getHeight() - 1) return null;
+        if (overlap > 0) {
+            if (pageIsBelow) return SectionPages.crop(page, overlap, page.getHeight());
+            return SectionPages.crop(page, 0, page.getHeight() - overlap);
+        }
+        return page.copy(Bitmap.Config.ARGB_8888, false);
+    }
+
+    /** となりどうしが同じページなら一つにする。抜けたページや、まだ置いていない越境があればそろっていない。 */
+    private boolean pagesSolid() {
+        if (pendingJump != null || pageTowardStart.isEmpty()) return false;
+        for (int i = 0; i < pageTowardStart.size() - 1; ) {
+            Bitmap left = pageTowardStart.get(i);
+            Bitmap right = pageTowardStart.get(i + 1);
+            if (left == null || right == null || !samePage(left, right)) {
+                i++;
+                continue;
+            }
+            Bitmap drop;
+            int dropAt;
+            if (right == endPage) {
+                drop = left;
+                dropAt = i;
+            } else if (left == endPage) {
+                drop = right;
+                dropAt = i + 1;
+            } else if (left.getHeight() >= right.getHeight()) {
+                drop = right;
+                dropAt = i + 1;
+            } else {
+                drop = left;
+                dropAt = i;
+            }
+            pageTowardStart.remove(dropAt);
+            if (drop != sectionStartBmp && drop != sectionEndBmp && drop != sectionPrev
+                    && drop != endPage && !drop.isRecycled()) {
+                drop.recycle();
+            }
+            if (drop == endPage) endPage = pageTowardStart.get(Math.min(dropAt, pageTowardStart.size() - 1));
+        }
+        return !pageTowardStart.isEmpty();
     }
 
     private void clearPageWalk() {
@@ -4020,6 +4110,8 @@ public class ClipService extends AccessibilityService
             }
         }
         pageTowardStart.clear();
+        endPage = null;
+        endTapRow = -1;
     }
 
     private void acceptOpen(int token) {
