@@ -5,6 +5,30 @@ final class SectionSpan {
     private SectionSpan() {
     }
 
+    /**
+     * 下の画面から足す行。重なっているときは、重なった分を除いた新しい行だけ。
+     * 重なりが無いと分かったときは全面。終了タップより下は入れない。
+     * 終了が重なりの中なら {top, top}。
+     */
+    static int[] joinedRows(int frameH, int dy, boolean overlapped, int endY, boolean isEnd) {
+        if (frameH <= 1) return null;
+        int top;
+        if (overlapped) {
+            if (dy <= 4 || dy >= frameH) return null;
+            top = frameH - dy;
+        } else {
+            top = 0;
+        }
+        int bot = frameH;
+        if (isEnd) {
+            int tap = Math.max(0, Math.min(Math.max(endY, 0), frameH));
+            if (tap <= top) return new int[]{top, top};
+            bot = tap;
+        }
+        if (bot <= top) return null;
+        return new int[]{top, bot};
+    }
+
     /** 下へ dy 行進んだとき、次の画面で新しく見えた行。使えない移動なら null。 */
     static int[] appendedRows(int frameH, int dy) {
         if (frameH <= 1 || dy <= 4 || dy >= frameH * 85 / 100) return null;

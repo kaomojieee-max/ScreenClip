@@ -134,8 +134,11 @@ public class ClipService extends AccessibilityService
     private int sectionPlanKind = SectionGrid.NONE;
     private int sectionPlanMin;
     private int sectionPlanMax;
-    private int pageTarget;
     private int pageStep;
+    private int pageHeld = -1;
+    private boolean pageLowerIsEnd;
+    private int[] pageRoute = new int[0];
+    private int routePos;
     private int scrollAtStart = -1;
     private int scrollAtEnd = -1;
     private int coveredFrom;
@@ -1828,37 +1831,35 @@ public class ClipService extends AccessibilityService
         return true;
     }
 
-    /** 覚えてあるページ番号を、終了から開始まで1ページずつ足す。番号は画素にしない。 */
+    /**
+     * 覚えてあるページを、終了から開始へ戻しながらつなぐ。
+     * 画面全体は足さない。重なりが測れた分だけ足し、ページの中も進んだ分は残す。
+     */
     private boolean beginPages(int token) {
         int[] pages = SectionGrid.pagesBetween(scrollAtStart, scrollAtEnd);
-        if (pages.length <= 1) {
-            if (picturesMatch(sectionEndBmp)) {
-                deliverSectionImage(token, true);
-                return true;
-            }
-            return false;
-        }
-        scrollKind = SectionGrid.PAGE;
-        int endY = frameEndY(sectionEndBmp.getHeight());
-        sectionStrips.add(SectionPages.crop(sectionEndBmp, 0, Math.max(1, endY)));
-        pageStep = scrollAtEnd >= scrollAtStart ? -1 : 1;
-        pageTarget = pages[pages.length - 2];
-        stepBudget = pages.length * 3 + 12;
-        stepFailures = 0;
-        sectionSteps = 0;
-        gestureSpan = Math.max(dp(80), Math.max(1, rangeScreenH) * 65 / 100);
-        if (pageTarget == scrollAtStart) {
-            deliverSectionImage(token, false);
+        if (pages.length <= 1 && picturesMatch(sectionEndBmp)) {
+            deliverSectionImage(token, true);
             return true;
         }
+        scrollKind = SectionGrid.PAGE;
+        pageRoute = pages;
+        routePos = pages.length - 1;
+        pageHeld = scrollAtEnd;
+        pageStep = scrollAtEnd > scrollAtStart ? -1 : scrollAtEnd < scrollAtStart ? 1 : 0;
+        pageLowerIsEnd = true;
+        holdPrev(sectionEndBmp);
+        stepBudget = Math.min(1500, Math.max(80, Math.max(1, pages.length) * 16));
+        stepFailures = 0;
+        sectionSteps = 0;
+        gestureSpan = Math.max(dp(80), Math.max(1, rangeScreenH) * 40 / 100);
         stepPage(token);
         return true;
     }
 
     private void stepPage(int token) {
         if (token != sectionToken || !rangeMode) return;
-        if (pageTarget == scrollAtStart) {
-            deliverSectionImage(token, false);
+        if (sectionPrev == null) {
+            abandonSection(token);
             return;
         }
         if (sectionSteps >= stepBudget) {
@@ -1866,69 +1867,136 @@ public class ClipService extends AccessibilityService
             return;
         }
         sectionSteps++;
-        boolean backward = pageStep < 0;
-        if (stepFailures % 2 == 0 && ContentSections.scrollOne(getRootInActiveWindow(), !backward)) {
-            main.postDelayed(() -> acceptPage(token), 380);
-            return;
-        }
-        scrollBy(!backward, gestureSpan, () -> acceptPage(token));
+        scrollBy(pageStep > 0, gestureSpan, () -> acceptPage(token));
     }
 
     private void acceptPage(int token) {
-        if (token != sectionToken || !rangeMode) return;
+        if (token != sectionToken || !rangeMode || sectionPrev == null) return;
         ContentSections.Mark now = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
-        Bitmap frame = ProjectionService.copyHeld();
-        if (now.kind != SectionGrid.PAGE || frame == null) {
-            if (frame != null) frame.recycle();
+        Bitmap earlier = ProjectionService.copyHeld();
+        if (now.kind != SectionGrid.PAGE || earlier == null) {
+            if (earlier != null) earlier.recycle();
             missPage(token);
             return;
         }
         int index = now.current;
-        if (!rememberedPage(index)) {
-            frame.recycle();
-            missPage(token);
+        int jumped = index - pageHeld;
+        boolean skipped = pageStep < 0 ? jumped < -1 : pageStep > 0 ? jumped > 1 : jumped != 0;
+        if (skipped || !onRememberedRoute(index)) {
+            earlier.recycle();
+            recoverPage(token);
             return;
         }
-        if (index == pageTarget) {
-            if (index == scrollAtStart) {
-                frame.recycle();
-                deliverSectionImage(token, false);
-                return;
-            }
-            sectionStrips.add(0, frame);
-            pageTarget += pageStep;
-            stepFailures = 0;
-            gestureSpan = Math.max(dp(80), Math.max(1, rangeScreenH) * 65 / 100);
-            if (pageTarget == scrollAtStart) {
-                deliverSectionImage(token, false);
-                return;
-            }
-            stepPage(token);
+        StitchMath.Shift step = SectionPages.shift(earlier, sectionPrev, 0, 0);
+        int h = sectionPrev.getHeight();
+        boolean overlapped = step != null && step.confident && step.dy > 4 && step.dy < h;
+        boolean oneSection = index != pageHeld && Math.abs(jumped) == 1;
+        int min = Math.max(dp(48), Math.max(1, rangeScreenH) * 12 / 100);
+        if (!overlapped && !(oneSection && gestureSpan <= min)) {
+            earlier.recycle();
+            scrollBy(pageStep <= 0, gestureSpan, () -> missPage(token));
             return;
         }
-        frame.recycle();
-        boolean skipped = pageStep < 0 ? index < pageTarget : index > pageTarget;
-        if (skipped) {
-            stepFailures++;
-            if (stepFailures >= 8) {
-                abandonSection(token);
-                return;
-            }
-            scrollBy(pageStep < 0, Math.max(dp(48), Math.max(1, rangeScreenH) / 3), () -> acceptPage(token));
+        int dy = overlapped ? step.dy : 0;
+        boolean committed = commitPageJoin(sectionPrev, dy, overlapped, pageLowerIsEnd);
+        boolean stillEnd = pageLowerIsEnd && !committed;
+        if (index == scrollAtStart && tryFinishAtStart(token, earlier, stillEnd)) {
+            if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
             return;
         }
-        missPage(token);
+        if (!stillEnd) pageLowerIsEnd = false;
+        if (index != pageHeld && routePos > 0) routePos--;
+        pageHeld = index;
+        holdPrev(earlier);
+        stepFailures = 0;
+        gestureSpan = Math.max(dp(80), Math.max(1, rangeScreenH) * 40 / 100);
+        stepPage(token);
     }
 
-    private void missPage(int token) {
+    /** @return 終了画面を足し終えたとき true。終了タップが上の画面へ移ったときは false。 */
+    private boolean commitPageJoin(Bitmap lower, int dy, boolean overlapped, boolean lowerIsEnd) {
+        if (lower == null) return !lowerIsEnd;
+        int h = lower.getHeight();
+        int endY = lowerIsEnd ? frameEndY(h) : h;
+        int[] rows = SectionSpan.joinedRows(h, dy, overlapped, endY, lowerIsEnd);
+        if (rows == null) return !lowerIsEnd;
+        if (lowerIsEnd && overlapped && rows[0] == rows[1]) {
+            rangeEndY = Math.round((endY + Math.max(dy, 0)) * rangeScreenH / (float) Math.max(1, h));
+            return false;
+        }
+        if (rows[1] <= rows[0]) return true;
+        Bitmap crop = SectionPages.crop(lower, rows[0], rows[1]);
+        if (lowerIsEnd) sectionStrips.add(crop);
+        else sectionStrips.add(0, crop);
+        return true;
+    }
+
+    private boolean tryFinishAtStart(int token, Bitmap frame, boolean lowerIsEnd) {
+        if (sectionStartBmp == null || frame == null) return false;
+        int h = frame.getHeight();
+        int[] band = buttonBand(sectionStartBmp);
+        StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, frame, band[0], band[1]);
+        if (rel != null && (rel.unchanged || (rel.confident && rel.dy >= 0 && rel.dy < 8))) {
+            deliverSectionImage(token, lowerIsEnd);
+            return true;
+        }
+        if (rel == null || !rel.confident || rel.dy <= 4 || rel.dy >= h) return false;
+        if (lowerIsEnd) {
+            int endY = frameEndY(h);
+            if (rel.dy + endY <= h) {
+                rangeEndY = Math.round((rel.dy + endY) * rangeScreenH / (float) Math.max(1, h));
+                sectionStrips.clear();
+                deliverSectionImage(token, true);
+                return true;
+            }
+        }
+        int[] rows = SectionSpan.joinedRows(h, rel.dy, true, lowerIsEnd ? frameEndY(h) : h, lowerIsEnd);
+        if (rows != null && rows[1] > rows[0]) {
+            Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
+            if (lowerIsEnd) sectionStrips.add(crop);
+            else sectionStrips.add(0, crop);
+        }
+        deliverSectionImage(token, false);
+        return true;
+    }
+
+    private void recoverPage(int token) {
         stepFailures++;
-        if (stepFailures >= 8) {
+        if (stepFailures >= 10) {
             abandonSection(token);
             return;
         }
         int h = Math.max(1, rangeScreenH);
-        gestureSpan = Math.min(h * 70 / 100, Math.max(dp(48), gestureSpan + h / 5));
+        scrollBy(pageStep <= 0, Math.max(dp(48), h / 3), () -> acceptPage(token));
+    }
+
+    private void missPage(int token) {
+        stepFailures++;
+        if (stepFailures >= 10) {
+            abandonSection(token);
+            return;
+        }
+        int h = Math.max(1, rangeScreenH);
+        int min = Math.max(dp(48), h * 12 / 100);
+        if (gestureSpan <= min) {
+            boolean forward = pageStep > 0;
+            if (ContentSections.scrollOne(getRootInActiveWindow(), forward)) {
+                main.postDelayed(() -> acceptPage(token), 380);
+                return;
+            }
+            abandonSection(token);
+            return;
+        }
+        gestureSpan = Math.max(min, gestureSpan / 2);
         stepPage(token);
+    }
+
+    /** 選択前に覚えたページの並びの、今の区間かその隣だけを通す。 */
+    private boolean onRememberedRoute(int index) {
+        if (index == pageHeld) return rememberedPage(index);
+        if (routePos <= 0 || pageRoute.length == 0) return false;
+        if (index != pageRoute[routePos - 1]) return false;
+        return rememberedPage(index);
     }
 
     /** 選択前に覚えたページ番号の範囲だけを区間として認める。 */

@@ -14,6 +14,18 @@ public class SectionSpanTest {
         expect(pieces.length == 3 && pieces[0][0] == 100 && pieces[0][1] == 400
                 && pieces[1][0] == 400 && pieces[1][1] == 900
                 && pieces[2][0] == 900 && pieces[2][1] == 1000, "blocks cut the start page");
+        int[] overlap = SectionSpan.joinedRows(1000, 300, true, 1000, false);
+        expect(overlap != null && overlap[0] == 700 && overlap[1] == 1000, "overlap is not pasted twice");
+        int[] endCut = SectionSpan.joinedRows(1000, 300, true, 900, true);
+        expect(endCut != null && endCut[0] == 700 && endCut[1] == 900, "end tap drops the rows below it");
+        int[] inOverlap = SectionSpan.joinedRows(1000, 300, true, 100, true);
+        expect(inOverlap != null && inOverlap[0] == inOverlap[1], "end inside the overlap adds nothing");
+        int[] fresh = SectionSpan.joinedRows(1000, 0, false, 400, true);
+        expect(fresh != null && fresh[0] == 0 && fresh[1] == 400, "a new page is cut at the end tap");
+        int[] tallA = SectionSpan.joinedRows(1000, 400, true, 1000, false);
+        int[] tallB = SectionSpan.joinedRows(1000, 400, true, 1000, false);
+        expect(tallA != null && tallB != null
+                && (tallA[1] - tallA[0]) + (tallB[1] - tallB[0]) == 800, "a tall page keeps both steps");
         int[] same = SectionSpan.sameScreen(1000, 100, 400);
         expect(same[0] == 100 && same[1] == 400, "same screen");
         System.out.println("SectionSpanTest ok");
