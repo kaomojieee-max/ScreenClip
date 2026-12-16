@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
+import android.provider.Browser;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 /**
@@ -128,14 +129,17 @@ final class ChatSender {
         }
 
         private boolean openUrl(String raw) {
-            UrlOpener.Plan plan = UrlOpener.plan(raw);
-            if (plan == null) return false;
-            if (plan.sharedLink) svc.toast(svc.getString(R.string.toast_view_only_link));
-            openAttempt = BrowserLaunch.begin();
+            // a5ba162 と同じ。暗黙の VIEW と、同じタブを使い回す application id。
+            // パッケージも Component も付けない。検証済みアプリリンクなら Claude / ChatGPT が開く。
+            String url = UrlOpener.viewUrl(raw);
+            if (url == null) return false;
+            UrlOpener.Plan plan = UrlOpener.plan(url);
+            if (plan != null && plan.sharedLink) svc.toast(svc.getString(R.string.toast_view_only_link));
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            i.putExtra(Browser.EXTRA_APPLICATION_ID, svc.getPackageName());
             try {
-                // サービスの startActivity を直接ブラウザに向けると、単押しの
-                // takeScreenshot の直後は捨てられる。自アプリの画面を挟む。
-                OpenLinkActivity.start(svc, plan.url, openAttempt);
+                svc.startActivity(i);
                 return true;
             } catch (ActivityNotFoundException | SecurityException e) {
                 return false;
@@ -296,8 +300,9 @@ final class ChatSender {
             if (here) refreshClip(false);
             boolean openFailed = BrowserLaunch.settled() && BrowserLaunch.lastOpenFailed()
                     && BrowserLaunch.launchedPackage() == null;
+            // 最初の版は「閲覧専用」では止めなかった。入力欄があれば貼る。
             SendFlow.Decision decision = SendFlow.afterOpen(here, openFailed,
-                    here && composer() != null, here && viewOnlyDestination(), now() > deadline);
+                    here && composer() != null, false, now() > deadline);
             if (decision == SendFlow.Decision.WAIT) {
                 h.postDelayed(this::findAndPaste, POLL_MS);
                 return;

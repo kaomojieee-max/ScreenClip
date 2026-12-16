@@ -58,7 +58,20 @@ final class UrlOpener {
     private UrlOpener() {
     }
 
-    /** http(s) でないときは null。パスは変えない。フラグメントだけ外す。 */
+    /**
+     * 最初の版と同じ。トリムするだけで、パスもフラグメントも書き換えない。
+     * http(s) でなければ null。
+     */
+    static String viewUrl(String raw) {
+        if (raw == null) return null;
+        String t = raw.trim();
+        String lower = t.toLowerCase(Locale.US);
+        if (!(lower.startsWith("https://") || lower.startsWith("http://"))) return null;
+        if (t.length() < "http://".length() + 1) return null;
+        return t;
+    }
+
+    /** http(s) でないときは null。共有判定用にフラグメントだけ外す。開き先のURLは viewUrl を使う。 */
     static Plan plan(String raw) {
         if (raw == null) return null;
         String t = raw.trim();

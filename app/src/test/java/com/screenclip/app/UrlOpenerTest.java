@@ -10,6 +10,7 @@ public class UrlOpenerTest {
         ownChatIsNotShared();
         shareLinksAreShared();
         fragmentDoesNotChangePath();
+        viewUrlKeepsFragment();
         rejectsNonHttp();
         prefersDefaultBrowserOverChatApp();
         skipsResolverAndChatApp();
@@ -40,6 +41,12 @@ public class UrlOpenerTest {
     private static void fragmentDoesNotChangePath() {
         UrlOpener.Plan plan = UrlOpener.plan("https://claude.ai/chat/abc#share");
         expect(plan != null && !plan.sharedLink && plan.url.equals("https://claude.ai/chat/abc"), plan);
+    }
+
+    private static void viewUrlKeepsFragment() {
+        expect("https://claude.ai/chat/abc#keep".equals(UrlOpener.viewUrl("  https://claude.ai/chat/abc#keep  ")),
+                UrlOpener.viewUrl("https://claude.ai/chat/abc#keep"));
+        expect(UrlOpener.viewUrl("ftp://claude.ai/chat/abc") == null, "ftp");
     }
 
     private static void rejectsNonHttp() {
