@@ -2086,8 +2086,19 @@ public class ClipService extends AccessibilityService
             return;
         }
         if (Math.abs(index - pageHeld) == 1) {
-            earlier.recycle();
-            scrollBy(pageStep <= 0, gestureSpan, () -> stepPage(token));
+            // 番号が隣へ変わったこと自体が境。重ならないページも、順につなぐ。
+            commitNumberedBoundary(sectionPrev, earlier);
+            pageLowerIsEnd = false;
+            advanceHeld(index, false);
+            if (index == scrollAtStart) {
+                if (!tryFinishAtStart(token, earlier, false)) deliverSectionImage(token, false);
+                if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
+                return;
+            }
+            holdPrev(earlier);
+            stepFailures = 0;
+            gestureSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 35 / 100);
+            stepPage(token);
             return;
         }
         earlier.recycle();
@@ -2210,8 +2221,8 @@ public class ClipService extends AccessibilityService
         Bitmap shot = pageShots[slot];
         boolean shotOk = shot != null && !shot.isRecycled() && shot.getHeight() >= 1;
         boolean measured = pageMeasured != null && slot < pageMeasured.length && pageMeasured[slot];
-        // 頼んだ移動量では判断しない。測った境で隣の区間まで届いたときだけ、上端まで届いたとする。
-        boolean fromTop = shotOk && !heldTorn && leaveMeasured && (heldMoves == 0 || measured);
+        // 隣の番号へ出たことが境。重なりが無くても届いたとする。区間の中に抜けがあるときだけ残さない。
+        boolean fromTop = shotOk && !heldTorn && (heldMoves == 0 || measured || leaveMeasured);
         if (!fromTop) {
             pageFull[slot] = false;
             return;
@@ -2223,7 +2234,7 @@ public class ClipService extends AccessibilityService
         pageFull[slot] = heldFromBottom;
     }
 
-    /** ページを移す。測って離れたときだけ、そのページの上端に届いたとみなす。 */
+    /** ページを移す。隣の番号へ出たとき、その区間の端まで届いたとみなす。 */
     private void advanceHeld(int index, boolean leaveMeasured) {
         if (index == pageHeld) {
             if (leaveMeasured) heldMoves++;
@@ -2232,7 +2243,7 @@ public class ClipService extends AccessibilityService
         }
         markPageHeld();
         markLeaving(leaveMeasured);
-        heldFromBottom = leaveMeasured;
+        heldFromBottom = true;
         heldTorn = false;
         heldMoves = 0;
         if (routePos > 0) routePos--;
@@ -2291,6 +2302,35 @@ public class ClipService extends AccessibilityService
         Bitmap crop = SectionPages.crop(lower, top, bot);
         sectionStrips.add(crop);
         putPagePiece(page, crop, false, 1);
+    }
+
+    /**
+     * 番号が隣へ変わった境。重なりがあればその行だけ外し、無ければ区間を順につなぐ。
+     */
+    private void commitNumberedBoundary(Bitmap leaving, Bitmap arrived) {
+        if (leaving == null) return;
+        int h = leaving.getHeight();
+        int top = 0;
+        int bot = pageLowerIsEnd ? Math.max(1, frameEndY(h)) : h;
+        if (arrived != null && !arrived.isRecycled()) {
+            if (pageStep < 0) {
+                top = Math.max(top, SectionPages.sharedEdge(arrived, leaving, true));
+            } else {
+                int shared = SectionPages.sharedEdge(leaving, arrived, true);
+                bot = Math.min(bot, h - shared);
+            }
+        }
+        if (bot - top < 1) return;
+        int[] rows = SectionGrid.unsavedRows(h, top, bot, savedFromRow);
+        if (rows == null) return;
+        Bitmap crop = SectionPages.crop(leaving, rows[0], rows[1]);
+        crop = withoutBelowTap(leaving, crop, rows[0], rows[1]);
+        if (crop == null) return;
+        boolean prepend = pageStep < 0 && !pageLowerIsEnd;
+        if (prepend) sectionStrips.add(0, crop);
+        else sectionStrips.add(crop);
+        putPagePiece(pageHeld, crop, prepend, 1);
+        savedFromRow = Math.min(savedFromRow, rows[0]);
     }
 
     /** @return 終了画面を足し終えたとき true。終了タップが上の画面へ移ったときは false。 */
