@@ -365,18 +365,36 @@ public class ClipService extends AccessibilityService
         applyAppearance();
     }
 
-    /** 撮影の瞬間だけボタンを消し、タッチも素通りさせる。 */
+    /**
+     * 撮影の瞬間だけボタンを透明にして、タッチを素通りさせる。
+     * INVISIBLE にするとオーバーレイ窓が戻らないことがあるので、消しても窓は付けたままにする。
+     */
     private void setButtonShown(boolean shown) {
-        if (button == null) return;
-        button.setVisibility(shown ? View.VISIBLE : View.INVISIBLE);
+        if (button == null || lp == null || wm == null) return;
         if (shown) {
             lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            button.setVisibility(View.VISIBLE);
+            button.setAlpha(savedButtonAlpha > 0f ? savedButtonAlpha : 1f);
         } else {
+            if (button.getAlpha() > 0.01f) savedButtonAlpha = button.getAlpha();
             lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            button.setAlpha(0f);
+            button.setVisibility(View.VISIBLE);
         }
         try {
-            wm.updateViewLayout(button, lp);
-        } catch (RuntimeException ignored) {
+            if (button.isAttachedToWindow()) {
+                wm.updateViewLayout(button, lp);
+            } else if (shown) {
+                wm.addView(button, lp);
+            }
+        } catch (RuntimeException e) {
+            Log.e(TAG, "button layout", e);
+            if (shown && !button.isAttachedToWindow()) {
+                try {
+                    wm.addView(button, lp);
+                } catch (RuntimeException ignored) {
+                }
+            }
         }
     }
 
@@ -954,6 +972,7 @@ public class ClipService extends AccessibilityService
     private void awaitHeld(long mark, int gen, int tries, Runnable after) {
         if (gen != rangeGen || !rangeMode || stitching) {
             rangeShotBusy = false;
+            setButtonShown(true);
             return;
         }
         boolean fresh = ProjectionService.heldTime() >= mark;
@@ -1047,9 +1066,13 @@ public class ClipService extends AccessibilityService
     private void raiseButton() {
         if (button == null || wm == null || lp == null) return;
         try {
-            wm.removeView(button);
-            wm.addView(button, lp);
+            if (button.isAttachedToWindow()) wm.removeView(button);
         } catch (RuntimeException ignored) {
+        }
+        try {
+            if (!button.isAttachedToWindow()) wm.addView(button, lp);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "raise button", e);
         }
     }
 
@@ -1104,6 +1127,7 @@ public class ClipService extends AccessibilityService
             if (token != concealToken || gen != rangeGen || !rangeMode) {
                 rangeShotBusy = false;
                 if (rangeMode) revealVisuals();
+                else setButtonShown(true);
                 if (revealEndAfterShot) {
                     revealEndAfterShot = false;
                     scheduleEndPreview();
@@ -1116,23 +1140,23 @@ public class ClipService extends AccessibilityService
         }, HIDE_DELAY_MS);
     }
 
-    /** 線・ラベル・ボタンの絵だけ消す。窓は残し、タッチもフラグも変えない。 */
+    /** 線・ラベル・ボタンの絵だけ消す。窓は残し、ボタンのタッチは素通りさせる。 */
     private void concealVisuals() {
         ProjectionService.setCaptureClean(true);
         if (marks != null) marks.setAlpha(0f);
         if (markLabel != null) markLabel.setAlpha(0f);
-        if (button != null) {
-            savedButtonAlpha = button.getAlpha();
-            button.setAlpha(0f);
-        }
+        setButtonShown(false);
     }
 
     private void revealVisuals() {
-        if (!rangeMode) return;
         ProjectionService.setCaptureClean(false);
+        if (!rangeMode) {
+            setButtonShown(true);
+            return;
+        }
         if (marks != null) marks.setAlpha(1f);
         if (markLabel != null) markLabel.setAlpha(1f);
-        if (button != null) button.setAlpha(savedButtonAlpha > 0f ? savedButtonAlpha : 1f);
+        setButtonShown(true);
     }
 
     /**
@@ -1402,6 +1426,7 @@ public class ClipService extends AccessibilityService
         limitStop = false;
         ProjectionService.setAcceptFrames(false);
         setMarkTouchable(true);
+        setButtonShown(true);
         if (!send) {
             ProjectionService.Recording rec = ProjectionService.stopRecording();
             for (RangeAssembler.Shot s : rec.shots) {
@@ -1537,6 +1562,7 @@ public class ClipService extends AccessibilityService
         if (gen != rangeGen || !rangeMode || stitching) {
             rangeShotBusy = false;
             setMarkTouchable(true);
+            setButtonShown(true);
             return;
         }
         if (needStartFrame && ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
@@ -1600,7 +1626,10 @@ public class ClipService extends AccessibilityService
         } else if (rangeMode && !stitching) {
             toast(getString(R.string.toast_range_no_scroll));
         }
-        if (!rangeMode || stitching) return;
+        if (!rangeMode || stitching) {
+            setButtonShown(true);
+            return;
+        }
         if (revealEndAfterShot || rangeEndY >= 0) {
             revealEndAfterShot = false;
             revealVisuals();
@@ -1668,6 +1697,11 @@ public class ClipService extends AccessibilityService
                 if (gen != rangeGen) {
                     //noinspection ResultOfMethodCallIgnored
                     out.delete();
+                    rangeMode = false;
+                    stitching = false;
+                    busy = false;
+                    setButtonShown(true);
+                    setStatus(ButtonAppearance.STATUS_IDLE);
                     return;
                 }
                 if (cut) toast(getString(R.string.toast_range_limit));
@@ -1700,6 +1734,7 @@ public class ClipService extends AccessibilityService
         previewToken++;
         rangeMode = true;
         setMarkTouchable(true);
+        setButtonShown(true);
         if (marks != null) marks.clearAll();
         revealVisuals();
         showMarkLayer(true);
