@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">スクショクリップ</string>
     <string name="a11y_label">スクショクリップ</string>
-    <string name="a11y_description">画面に小さなボタンを表示し、押すと今の画面を撮ってクリップボードにコピーします（ギャラリーには保存しません）。設定したチャットURLがあれば、そのチャットに貼り付けて送信します。</string>
+    <string name="a11y_description">画面に小さなボタンを表示します。1回タップで今の画面を、3回タップでスクロールした範囲を撮ってクリップボードにコピーします（ギャラリーには保存しません）。設定したチャットURLがあれば、そのチャットに貼り付けて送信します。</string>
 
     <string name="start">開始</string>
     <string name="stop">終了</string>
@@ -14,10 +14,35 @@
     <string name="clear_url">消去</string>
     <string name="auto_send">送信ボタンまで自動で押す</string>
     <string name="return_back">送信後に元のアプリへ戻る</string>
-    <string name="usage">使い方\n・丸いボタンをタップ → 今の画面をコピー\n・ドラッグ → ボタンを移動\n・長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
+    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）\n・2回タップ → 何もしません\n・3回タップ → 範囲撮影。自分でスクロールし、もう一度1回タップで1枚につないでコピー\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
+
+    <string name="section_look">ボタンの見た目</string>
+    <string name="look_help">色・大きさ・形・アイコン・透明度。プレビューの通り、表示中のボタンにもすぐ反映されます。</string>
+    <string name="look_color">色</string>
+    <string name="look_size">大きさ</string>
+    <string name="look_alpha">透明度</string>
+    <string name="look_shape">形</string>
+    <string name="look_icon">アイコン</string>
+    <string name="shape_circle">円</string>
+    <string name="shape_rounded">角丸</string>
+    <string name="shape_pill">横長</string>
+    <string name="shape_outline">枠線</string>
+    <string name="shape_minimal">シンプル</string>
+    <string name="icon_frame">枠</string>
+    <string name="icon_dot">点</string>
+    <string name="icon_camera">カメラ</string>
+    <string name="icon_none">なし</string>
+    <string name="color_desc">色 %1$d</string>
+
+    <string name="btn_desc_range">範囲撮影を終了</string>
+    <string name="dismiss_desc">ここにドロップすると終了</string>
+    <string name="toast_range_start">範囲撮影を開始しました。自分でスクロールして、終わったらボタンを1回タップ</string>
+    <string name="toast_range_stitching">画像をつないでいます</string>
+    <string name="toast_range_empty">まだ1枚も撮れていません</string>
+    <string name="toast_range_limit">長くなりすぎたので、タップするとここまでを送ります</string>
 
     <string name="status_off">ユーザー補助がオフです。\n「開始」を押すと設定画面が開くので、「スクショクリップ」をオンにしてください。\n（オンにできない場合は、下の「アプリ情報を開く」→ 右上︙ →「制限付き設定を許可」）</string>
-    <string name="status_running">動作中：画面の丸いボタンでスクショをコピーします。</string>
+    <string name="status_running">動作中：画面のボタンでスクショをコピーします。</string>
     <string name="status_running_send">動作中：スクショをコピーして、下のチャットに送信します。</string>
     <string name="status_stopped">停止中：「開始」でボタンを表示します。</string>
     <string name="status_bad_url">\n※ URLは https:// で始まるものを入れてください。</string>
