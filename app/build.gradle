@@ -1,0 +1,46 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = 'com.screenclip.app'
+    compileSdk = 35
+
+    // Public debug key (store and key password "android") so local and CI
+    // builds share one signature and a phone can install updates in place.
+    signingConfigs {
+        debug {
+            storeFile rootProject.file("debug.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
+
+    defaultConfig {
+        applicationId = 'com.screenclip.app'
+        minSdk = 30          // Android 11 以上（画面キャプチャAPIが使える最低バージョン）
+        targetSdk = 35
+        versionCode = 1
+        versionName = '1.0'
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            minifyEnabled = false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // 外部ライブラリなし
+}
