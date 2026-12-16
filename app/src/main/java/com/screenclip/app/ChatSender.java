@@ -11,7 +11,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
-import android.provider.Browser;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 /**
@@ -135,11 +134,9 @@ final class ChatSender {
             if (url == null) return false;
             UrlOpener.Plan plan = UrlOpener.plan(url);
             if (plan != null && plan.sharedLink) svc.toast(svc.getString(R.string.toast_view_only_link));
-            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            i.putExtra(Browser.EXTRA_APPLICATION_ID, svc.getPackageName());
             try {
-                svc.startActivity(i);
+                // 保存後の遅延のうえで、サービスからではなく画面経由で開く。中身の Intent は a5ba162。
+                OpenLinkActivity.start(svc, url);
                 return true;
             } catch (ActivityNotFoundException | SecurityException e) {
                 return false;
@@ -238,8 +235,7 @@ final class ChatSender {
         void findSendOrPaste() {
             if (cancelled) return;
             if (!arrived()) {
-                if (BrowserLaunch.settled() && BrowserLaunch.lastOpenFailed()
-                        && BrowserLaunch.launchedPackage() == null) {
+                if (OpenLinkActivity.lastFailed()) {
                     fail(R.string.toast_url_bad);
                     return;
                 }
@@ -298,8 +294,7 @@ final class ChatSender {
             if (cancelled) return;
             boolean here = arrived();
             if (here) refreshClip(false);
-            boolean openFailed = BrowserLaunch.settled() && BrowserLaunch.lastOpenFailed()
-                    && BrowserLaunch.launchedPackage() == null;
+            boolean openFailed = OpenLinkActivity.lastFailed();
             // 最初の版は「閲覧専用」では止めなかった。入力欄があれば貼る。
             SendFlow.Decision decision = SendFlow.afterOpen(here, openFailed,
                     here && composer() != null, false, now() > deadline);

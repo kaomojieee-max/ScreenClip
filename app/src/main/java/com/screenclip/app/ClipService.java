@@ -50,7 +50,7 @@ import java.util.concurrent.Executors;
  * 常駐サービス本体。
  * ・画面の上にボタンを出す（どのアプリを開いていても表示される）
  * ・1回タップで画面を撮り、ギャラリーには保存せずクリップボードへコピー
- * ・3回タップで範囲撮影。ユーザーが自分でスクロールした分を1枚につなぐ
+ * ・3回タップで範囲。開始と終了を画面上でタップし、そのあいだを送る
  * ・ドラッグで移動。下の ✕ に置くと終了
  * ・チャットURLが設定されていれば、そのチャットを開いて貼り付け・送信（ChatSender）
  */
@@ -87,8 +87,7 @@ public class ClipService extends AccessibilityService
     private volatile boolean rangeMode;
     private static final int RANGE_OFF = 0;
     private static final int RANGE_START = 1;
-    private static final int RANGE_SCROLL = 2;
-    private static final int RANGE_END = 3;
+    private static final int RANGE_END = 2;
     private int rangePhase = RANGE_OFF;
     private boolean stopRequested;
     private volatile int rangeGen;
@@ -136,8 +135,7 @@ public class ClipService extends AccessibilityService
             if (!p.equals(getPackageName()) && !p.equals("com.android.systemui")) {
                 lastForegroundPkg = p;
             }
-        } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                && (rangePhase == RANGE_SCROLL || rangePhase == RANGE_END)) {
+        } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && rangePhase == RANGE_END) {
             rangeScrolled = true;
             long now = SystemClock.uptimeMillis();
             if (!rangeShotBusy && now - lastRangeShot > 700) captureRangeFrame(null);
@@ -601,13 +599,8 @@ public class ClipService extends AccessibilityService
                             clampButtonOnScreen();
                             rememberPosition();
                         }
-                    } else if (rangePhase == RANGE_SCROLL) {
-                        v.performClick();
-                        armEndTap();
-                    } else if (rangePhase == RANGE_START) {
-                        toast(getString(R.string.toast_range_tap_start));
-                    } else if (rangePhase == RANGE_END) {
-                        toast(getString(R.string.toast_range_tap_end));
+                    } else if (rangeMode) {
+                        // 開始と終了は画面上のタップ。ボタンはドラッグ用のまま。
                     } else if (busy || stitching) {
                         toast(getString(R.string.toast_busy));
                     } else {
@@ -795,14 +788,6 @@ public class ClipService extends AccessibilityService
         toast(getString(R.string.toast_range_tap_start));
     }
 
-    private void armEndTap() {
-        if (rangePhase != RANGE_SCROLL) return;
-        if (button != null) button.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        showMarkLayer(true);
-        setRangePhase(RANGE_END);
-        toast(getString(R.string.toast_range_tap_end));
-    }
-
     private void onRangePoint(float rawY) {
         if (rangeShotBusy || stitching) return;
         int y = Math.round(rawY);
@@ -810,9 +795,9 @@ public class ClipService extends AccessibilityService
             rangeStartY = y;
             captureRangeFrame(() -> {
                 if (!rangeMode) return;
-                showMarkLayer(false);
-                setRangePhase(RANGE_SCROLL);
-                toast(getString(R.string.toast_range_scroll));
+                showMarkLayer(true);
+                setRangePhase(RANGE_END);
+                toast(getString(R.string.toast_range_tap_end));
             });
         } else if (rangePhase == RANGE_END) {
             rangeEndY = y;
@@ -823,9 +808,7 @@ public class ClipService extends AccessibilityService
     private void setRangePhase(int phase) {
         rangePhase = phase;
         if (markLabel == null) return;
-        int text = R.string.range_hint_start;
-        if (phase == RANGE_SCROLL) text = R.string.range_hint_scroll;
-        else if (phase == RANGE_END) text = R.string.range_hint_end;
+        int text = phase == RANGE_END ? R.string.range_hint_end : R.string.range_hint_start;
         markLabel.setText(text);
     }
 
@@ -1101,6 +1084,7 @@ public class ClipService extends AccessibilityService
     private final class MarkTouch implements View.OnTouchListener {
         private final int slop = ViewConfiguration.get(ClipService.this).getScaledTouchSlop();
         private float downX, downY;
+        private long downTime;
         private boolean moved;
 
         @Override
@@ -1109,6 +1093,7 @@ public class ClipService extends AccessibilityService
                 case MotionEvent.ACTION_DOWN:
                     downX = e.getRawX();
                     downY = e.getRawY();
+                    downTime = e.getEventTime();
                     moved = false;
                     return true;
                 case MotionEvent.ACTION_MOVE:
@@ -1117,12 +1102,56 @@ public class ClipService extends AccessibilityService
                 case MotionEvent.ACTION_UP:
                     if (!moved && (rangePhase == RANGE_START || rangePhase == RANGE_END)) {
                         onRangePoint(e.getRawY());
+                    } else if (moved) {
+                        if (rangePhase == RANGE_END) rangeScrolled = true;
+                        replayScroll(downX, downY, e.getRawX(), e.getRawY(),
+                                e.getEventTime() - downTime);
                     }
                     return true;
                 default:
                     return false;
             }
         }
+    }
+
+    /** 指を動かした操作は終了タップにしない。ページ側へ同じ動きを渡してスクロールさせる。 */
+    private void replayScroll(float x0, float y0, float x1, float y1, long durationMs) {
+        if (markLayer == null || markLp == null || wm == null) return;
+        markLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try {
+            wm.updateViewLayout(markLayer, markLp);
+        } catch (RuntimeException ignored) {
+        }
+        Path path = new Path();
+        path.moveTo(x0, y0);
+        path.lineTo(x1, y1);
+        long dur = Math.max(80L, Math.min(durationMs, 1200L));
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, dur))
+                .build();
+        dispatchGesture(gesture, new GestureResultCallback() {
+            @Override
+            public void onCompleted(GestureDescription gestureDescription) {
+                restoreMarkTouch();
+            }
+
+            @Override
+            public void onCancelled(GestureDescription gestureDescription) {
+                restoreMarkTouch();
+            }
+        }, null);
+    }
+
+    private void restoreMarkTouch() {
+        main.post(() -> {
+            if (markLayer == null || markLp == null || wm == null) return;
+            if (rangePhase != RANGE_START && rangePhase != RANGE_END) return;
+            markLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            try {
+                wm.updateViewLayout(markLayer, markLp);
+            } catch (RuntimeException ignored) {
+            }
+        });
     }
 
     // ---------------------------------------------------------------- helpers for ChatSender
