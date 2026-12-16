@@ -138,6 +138,8 @@ public class ClipService extends AccessibilityService
     private int[] contentTops = new int[0];
     private int[] contentBottoms = new int[0];
     private int contentPlanPage = -1;
+    private int[] heldTops = new int[0];
+    private int[] heldBots = new int[0];
     private int pageStep;
     private int pageHeld = -1;
     private int pagePixelsSaved;
@@ -1905,6 +1907,7 @@ public class ClipService extends AccessibilityService
             return;
         }
         sectionSteps++;
+        rememberHeldContent();
         scrollBy(pageStep > 0, gestureSpan, () -> acceptPage(token));
     }
 
@@ -1949,7 +1952,7 @@ public class ClipService extends AccessibilityService
             stepPage(token);
             return;
         }
-        if (edge.apart && Math.abs(jumped) == 1 && pagePixelsSaved == 0) {
+        if (edge.apart && Math.abs(jumped) == 1) {
             boolean prepend = pageStep <= 0;
             commitSeparatedPage(sectionPrev, pageLowerIsEnd, prepend);
             pageLowerIsEnd = false;
@@ -1983,21 +1986,20 @@ public class ClipService extends AccessibilityService
         else sectionStrips.add(crop);
     }
 
+    /** スクロールする前に、今見えている内容の上下を、その画面用に覚える。 */
+    private void rememberHeldContent() {
+        android.graphics.Rect bounds = screenBounds();
+        ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
+        heldTops = map.tops;
+        heldBots = map.bottoms;
+    }
+
     private int[] contentWindowOn(int frameH) {
-        if (rangeScreenH <= 0) return new int[]{0, frameH};
-        int[] tops = contentTops;
-        int[] bots = contentBottoms;
-        if (pageHeld != contentPlanPage) {
-            android.graphics.Rect bounds = screenBounds();
-            ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
-            tops = map.tops;
-            bots = map.bottoms;
-        }
-        if (tops.length == 0) return new int[]{0, frameH};
-        int[] scaledTop = new int[tops.length];
-        int[] scaledBot = new int[bots.length];
-        for (int i = 0; i < scaledTop.length; i++) scaledTop[i] = tops[i] * frameH / rangeScreenH;
-        for (int i = 0; i < scaledBot.length; i++) scaledBot[i] = bots[i] * frameH / rangeScreenH;
+        if (rangeScreenH <= 0 || heldTops.length == 0) return new int[]{0, frameH};
+        int[] scaledTop = new int[heldTops.length];
+        int[] scaledBot = new int[heldBots.length];
+        for (int i = 0; i < scaledTop.length; i++) scaledTop[i] = heldTops[i] * frameH / rangeScreenH;
+        for (int i = 0; i < scaledBot.length; i++) scaledBot[i] = heldBots[i] * frameH / rangeScreenH;
         int[] window = SectionSpan.contentWindow(frameH, scaledTop, scaledBot);
         return window == null ? new int[]{0, frameH} : window;
     }
@@ -2279,6 +2281,13 @@ public class ClipService extends AccessibilityService
         });
     }
 
+    private int[] scaleContent(int[] values, int frameH) {
+        if (values == null || frameH <= 0 || rangeScreenH <= 0) return new int[0];
+        int[] out = new int[values.length];
+        for (int i = 0; i < values.length; i++) out[i] = values[i] * frameH / rangeScreenH;
+        return out;
+    }
+
     private int frameEndY(int frameH) {
         if (rangeEndY < 0 || rangeScreenH <= 0) return frameH - 1;
         return Math.max(0, Math.min(frameH, rangeEndY * frameH / rangeScreenH));
@@ -2373,9 +2382,11 @@ public class ClipService extends AccessibilityService
             Bitmap out = null;
             File file = null;
             try {
+                int[] tops = scaleContent(contentTops, start == null ? 0 : start.getHeight());
+                int[] bots = scaleContent(contentBottoms, start == null ? 0 : start.getHeight());
                 out = upward
                         ? SectionPages.stack(strips)
-                        : SectionPages.join(start, startY, strips, sameScreen, endY, null, null);
+                        : SectionPages.join(start, startY, strips, sameScreen, endY, tops, bots);
                 if (out != null) file = writePng(out);
             } catch (Throwable ex) {
                 Log.e(TAG, "section save", ex);
