@@ -3,9 +3,12 @@ package com.screenclip.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.widget.ImageView;
 
 /** フローティングボタンとプレビューで共通の見た目。 */
@@ -101,6 +104,30 @@ final class ButtonAppearance {
     static int widthPx(Context c, SharedPreferences p) {
         int h = heightPx(c, p);
         return shape(p) == SHAPE_PILL ? Math.round(h * 1.65f) : h;
+    }
+
+    /** 状態表示がボタンの形の外にはみ出さないように切り抜く。 */
+    static void clipToShape(View v, SharedPreferences p) {
+        int shape = shape(p);
+        v.setClipToOutline(true);
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w <= 0 || h <= 0) {
+                    outline.setEmpty();
+                    return;
+                }
+                if (shape == SHAPE_ROUNDED) {
+                    outline.setRoundRect(0, 0, w, h, h * 0.28f);
+                } else if (shape == SHAPE_PILL) {
+                    outline.setRoundRect(0, 0, w, h, h / 2f);
+                } else {
+                    outline.setOval(0, 0, w, h);
+                }
+            }
+        });
     }
 
     static void apply(ImageView v, Context c, SharedPreferences p, boolean recording) {

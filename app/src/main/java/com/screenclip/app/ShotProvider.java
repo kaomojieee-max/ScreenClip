@@ -15,15 +15,16 @@ import java.io.FileNotFoundException;
 import java.util.Arrays;
 
 /**
- * アプリ内のキャッシュに置いたスクショを、読み取り専用で他アプリ（キーボードやチャットアプリ）に渡す。
+ * アプリ内に置いたスクショを、読み取り専用で他アプリ（キーボードやチャットアプリ）に渡す。
  * ギャラリー（MediaStore）には一切登録しない。
+ * cache は画面を離れたときに消されることがあるので、files に置く。
  */
 public class ShotProvider extends ContentProvider {
     static final String MIME = "image/png";
     static final String DIR = "shots";
 
     static File dir(Context c) {
-        return new File(c.getCacheDir(), DIR);
+        return new File(c.getFilesDir(), DIR);
     }
 
     static Uri uriFor(Context c, File f) {
