@@ -16,6 +16,13 @@ final class Prefs {
     static final String KEY_BTN_ALPHA = "btn_alpha";
     static final String KEY_BTN_SHAPE = "btn_shape";
     static final String KEY_BTN_ICON = "btn_icon";
+    static final String KEY_SEND_MODE = "send_mode";
+    static final int SEND_COPY = 0;
+    static final int SEND_URL = 1;
+    static final int SEND_CLAUDE = 2;
+    static final int SEND_CHATGPT = 3;
+    static final String PKG_CLAUDE = "com.anthropic.claude";
+    static final String PKG_CHATGPT = "com.openai.chatgpt";
 
     private static final String NAME = "screenclip";
 

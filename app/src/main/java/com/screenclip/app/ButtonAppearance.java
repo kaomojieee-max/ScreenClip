@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.widget.ImageView;
 
 /** フローティングボタンとプレビューで共通の見た目。 */
@@ -26,6 +27,13 @@ final class ButtonAppearance {
     static final int SIZE_MAX_DP = 84;
     static final int ALPHA_MIN = 40;
     static final int ALPHA_MAX = 100;
+
+    static final int STATUS_IDLE = 0;
+    static final int STATUS_RECORDING = 1;
+    static final int STATUS_WORKING = 2;
+    static final int STATUS_SENDING = 3;
+    static final int STATUS_OK = 4;
+    static final int STATUS_BAD = 5;
 
     /** 不透明色と、後半 2 つは半透明。透明度スライダーはビュー全体にさらにかかる。 */
     static final int[] COLORS = {
@@ -96,6 +104,11 @@ final class ButtonAppearance {
     }
 
     static void apply(ImageView v, Context c, SharedPreferences p, boolean recording) {
+        apply(v, c, p, recording ? STATUS_RECORDING : STATUS_IDLE);
+    }
+
+    static void apply(ImageView v, Context c, SharedPreferences p, int status) {
+        boolean recording = status == STATUS_RECORDING;
         int shape = shape(p);
         int icon = icon(p);
         int h = heightPx(c, p);
@@ -150,12 +163,22 @@ final class ButtonAppearance {
                 d.setStroke(stroke, strokeColor);
                 break;
         }
-        v.setBackground(d);
+        int edge = Math.max(1, Math.round(density));
+        v.setBackground(new InsetDrawable(d, edge));
 
         int pad = Math.round(h * (shape == SHAPE_PILL ? 0.18f : 0.22f));
         v.setPadding(pad, pad, pad, pad);
         v.setScaleType(ImageView.ScaleType.FIT_CENTER);
         int iconRes = ICONS[icon];
+        if (status == STATUS_WORKING) iconRes = R.drawable.ic_status_ring;
+        else if (status == STATUS_SENDING) iconRes = R.drawable.ic_status_up;
+        else if (status == STATUS_OK) {
+            iconRes = R.drawable.ic_status_check;
+            iconColor = 0xFF2E7D32;
+        } else if (status == STATUS_BAD) {
+            iconRes = R.drawable.ic_status_fail;
+            iconColor = 0xFFE53935;
+        }
         if (iconRes == 0) {
             v.setImageDrawable(null);
             v.clearColorFilter();
@@ -163,8 +186,14 @@ final class ButtonAppearance {
             v.setImageResource(iconRes);
             v.setColorFilter(iconColor, PorterDuff.Mode.SRC_IN);
         }
-        if (!recording) v.setAlpha(alphaPercent(p) / 100f);
-        v.setContentDescription(c.getString(recording ? R.string.btn_desc_range : R.string.btn_desc));
+        if (status != STATUS_RECORDING && status != STATUS_WORKING) {
+            v.setAlpha(alphaPercent(p) / 100f);
+        }
+        int desc = R.string.btn_desc;
+        if (status == STATUS_RECORDING) desc = R.string.btn_desc_range;
+        else if (status == STATUS_WORKING) desc = R.string.btn_desc_work;
+        else if (status == STATUS_SENDING) desc = R.string.btn_desc_send;
+        v.setContentDescription(c.getString(desc));
     }
 
     private static boolean isLight(int color) {

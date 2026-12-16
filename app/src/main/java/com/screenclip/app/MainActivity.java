@@ -32,6 +32,10 @@ public class MainActivity extends Activity {
     private final View[] swatches = new View[ButtonAppearance.COLORS.length];
     private final Button[] shapeButtons = new Button[ButtonAppearance.SHAPE_COUNT];
     private final Button[] iconButtons = new Button[ButtonAppearance.ICON_COUNT];
+    private final Button[] sendButtons = new Button[4];
+    private TextView sendHelp;
+    private TextView sizeLabel;
+    private TextView alphaLabel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -75,6 +79,10 @@ public class MainActivity extends Activity {
                 prefs.edit().putBoolean(Prefs.KEY_RETURN_BACK, checked).apply());
 
         preview = findViewById(R.id.preview_button);
+        sendHelp = findViewById(R.id.send_mode_help);
+        sizeLabel = findViewById(R.id.look_size);
+        alphaLabel = findViewById(R.id.look_alpha);
+        buildSendRow();
         buildColorRow();
         buildChoiceRow(R.id.shape_row, shapeButtons, ButtonAppearance.SHAPE_LABELS, Prefs.KEY_BTN_SHAPE);
         buildChoiceRow(R.id.icon_row, iconButtons, ButtonAppearance.ICON_LABELS, Prefs.KEY_BTN_ICON);
@@ -84,6 +92,8 @@ public class MainActivity extends Activity {
                 ButtonAppearance.alphaPercent(prefs), Prefs.KEY_BTN_ALPHA);
         refreshPreview();
         refreshChoices();
+        refreshSendMode();
+        refreshSeekLabels();
     }
 
     @Override
@@ -155,6 +165,39 @@ public class MainActivity extends Activity {
         status.setText(text);
     }
 
+    private void buildSendRow() {
+        int[] labels = {
+                R.string.send_mode_copy,
+                R.string.send_mode_url,
+                R.string.send_mode_claude,
+                R.string.send_mode_chatgpt
+        };
+        LinearLayout row = findViewById(R.id.send_mode_row);
+        for (int i = 0; i < labels.length; i++) {
+            Button b = chipButton(labels[i]);
+            final int index = i;
+            b.setOnClickListener(v -> {
+                prefs.edit().putInt(Prefs.KEY_SEND_MODE, index).apply();
+                refreshSendMode();
+            });
+            sendButtons[i] = b;
+            row.addView(b);
+        }
+    }
+
+    private void refreshSendMode() {
+        int mode = prefs.getInt(Prefs.KEY_SEND_MODE, Prefs.SEND_URL);
+        paintChoices(sendButtons, mode);
+        int help = R.string.send_help_url;
+        if (mode == Prefs.SEND_COPY) help = R.string.send_help_copy;
+        else if (mode == Prefs.SEND_CLAUDE || mode == Prefs.SEND_CHATGPT) help = R.string.send_help_app;
+        sendHelp.setText(help);
+        int urlVis = mode == Prefs.SEND_URL ? View.VISIBLE : View.GONE;
+        findViewById(R.id.url_help).setVisibility(urlVis);
+        findViewById(R.id.chat_url).setVisibility(urlVis);
+        findViewById(R.id.url_actions).setVisibility(urlVis);
+    }
+
     private void buildColorRow() {
         LinearLayout row = findViewById(R.id.color_row);
         int pad = dp(6);
@@ -179,15 +222,7 @@ public class MainActivity extends Activity {
     private void buildChoiceRow(int rowId, Button[] out, int[] labels, String prefKey) {
         LinearLayout row = findViewById(rowId);
         for (int i = 0; i < labels.length; i++) {
-            Button b = new Button(this);
-            b.setText(labels[i]);
-            b.setAllCaps(false);
-            b.setTextSize(13);
-            b.setMinHeight(dp(48));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(dp(4), 0, dp(4), 0);
-            b.setLayoutParams(lp);
+            Button b = chipButton(labels[i]);
             final int index = i;
             b.setOnClickListener(v -> {
                 prefs.edit().putInt(prefKey, index).apply();
@@ -210,6 +245,7 @@ public class MainActivity extends Activity {
                 if (!fromUser) return;
                 prefs.edit().putInt(prefKey, progress).apply();
                 refreshPreview();
+                refreshSeekLabels();
             }
 
             @Override
@@ -250,11 +286,38 @@ public class MainActivity extends Activity {
         paintChoices(iconButtons, ButtonAppearance.icon(prefs));
     }
 
+    private Button chipButton(int label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setSingleLine(true);
+        b.setMinHeight(dp(44));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), dp(2), dp(4), dp(2));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void refreshSeekLabels() {
+        sizeLabel.setText(getString(R.string.look_size) + "  " + ButtonAppearance.sizeDp(prefs));
+        alphaLabel.setText(getString(R.string.look_alpha) + "  " + ButtonAppearance.alphaPercent(prefs) + "%");
+    }
+
     private void paintChoices(Button[] buttons, int selected) {
         for (int i = 0; i < buttons.length; i++) {
             boolean on = i == selected;
-            buttons[i].setBackgroundColor(on ? 0xFF1E2A38 : 0xFFE4E7EC);
+            GradientDrawable d = new GradientDrawable();
+            d.setCornerRadius(dp(22));
+            d.setColor(on ? 0xFF1E2A38 : 0xFFE4E7EC);
+            buttons[i].setBackground(d);
             buttons[i].setTextColor(on ? 0xFFFFFFFF : 0xFF1A1A1A);
+            int h = dp(14);
+            int v = dp(8);
+            buttons[i].setPadding(h, v, h, v);
         }
     }
 
