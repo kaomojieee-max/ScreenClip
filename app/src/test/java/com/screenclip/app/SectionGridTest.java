@@ -16,6 +16,8 @@ public class SectionGridTest {
         expect(!SectionGrid.samePlace(SectionGrid.PAGE, 1, 2), "page 1 and 2 are different");
         expect(!SectionGrid.samePlace(SectionGrid.PAGE, 1, 8), "a small page gap is not the same screen");
         expect(SectionGrid.samePlace(SectionGrid.PAGE, 4, 4), "same page number");
+        expect(SectionGrid.indexed(SectionGrid.LIST) && !SectionGrid.samePlace(SectionGrid.LIST, 1, 2),
+                "list items are sections, and item 1 is not item 2");
         expect(SectionGrid.samePlace(SectionGrid.PIXEL, 1000, 1004), "a few pixels is the same view");
         expect(!SectionGrid.samePlace(SectionGrid.PIXEL, 1000, 1500), "a scrolled pixel offset is not the same view");
         expect(SectionGrid.top(SectionGrid.PAGE, 3, h) < 0, "a page number is not a pixel row");

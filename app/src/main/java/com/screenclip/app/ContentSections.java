@@ -71,10 +71,14 @@ final class ContentSections {
                 boolean collection = scroll.getCollectionInfo() != null;
                 int kind = SectionGrid.kindFor(info.getType(), span, screenH, collection);
                 if (kind != SectionGrid.NONE) mark = new Mark(kind, current, min, max);
+                else {
+                    int[] items = itemSpan(info, scroll);
+                    if (items != null) mark = new Mark(SectionGrid.LIST, items[2], items[0], items[1]);
+                }
             }
-            if (mark.kind == SectionGrid.NONE) {
-                int[] extent = layoutExtent(scroll, screenH);
-                if (extent != null) mark = new Mark(SectionGrid.PIXEL, extent[2], extent[0], extent[1]);
+            if (info == null && mark.kind == SectionGrid.NONE) {
+                int[] items = itemSpan(null, scroll);
+                if (items != null) mark = new Mark(SectionGrid.LIST, items[2], items[0], items[1]);
             }
             if (scroll != root) scroll.recycle();
         }
@@ -131,40 +135,35 @@ final class ContentSections {
     }
 
     /**
-     * 範囲の数値が無いとき、子の配置から文書の高さだけを読む。スクロールはしない。
-     * 画面の中に並んでいる子だけなら、文書全体とはみなさない。
+     * 見えている子しか無い一覧でも、項目の数はスクロールせずに分かる。
+     * ページ番号にはしない。1項目を1区間にする。
      * @return {min, max, current}。取れなければ null。
      */
-    private static int[] layoutExtent(AccessibilityNodeInfo scroll, int screenH) {
-        int count = scroll.getChildCount();
-        if (count <= 0 || screenH <= 0) return null;
-        Rect host = new Rect();
-        scroll.getBoundsInScreen(host);
-        if (host.height() < 1) return null;
-        int minTop = Integer.MAX_VALUE;
-        int maxBot = Integer.MIN_VALUE;
-        int current = Integer.MIN_VALUE;
-        int[] indexes = new int[]{0, count - 1};
-        for (int index : indexes) {
-            AccessibilityNodeInfo child = scroll.getChild(index);
-            if (child == null) continue;
-            Rect parent = new Rect();
-            Rect screen = new Rect();
-            child.getBoundsInParent(parent);
-            child.getBoundsInScreen(screen);
-            child.recycle();
-            if (parent.height() < 32) continue;
-            if (parent.top < minTop) minTop = parent.top;
-            if (parent.bottom > maxBot) maxBot = parent.bottom;
-            if (screen.height() > 0 && screen.bottom > host.top && screen.top < host.bottom) {
-                current = parent.top - (screen.top - host.top);
+    private static int[] itemSpan(AccessibilityNodeInfo.RangeInfo info, AccessibilityNodeInfo scroll) {
+        int min = 0;
+        int max = -1;
+        int current = 0;
+        boolean have = false;
+        if (info != null && info.getType() == SectionGrid.RANGE_INT) {
+            min = Math.round(info.getMin());
+            max = Math.round(info.getMax());
+            current = Math.round(info.getCurrent());
+            int span = max - min;
+            if (span >= 1 && span <= 500) have = true;
+        }
+        if (!have) {
+            AccessibilityNodeInfo.CollectionInfo collection = scroll.getCollectionInfo();
+            int rows = collection == null ? 0 : collection.getRowCount();
+            if (rows > 1 && rows <= 500) {
+                min = 0;
+                max = rows - 1;
+                current = info == null ? 0 : Math.round(info.getCurrent());
+                if (current < min || current > max) current = min;
+                have = true;
             }
         }
-        if (minTop == Integer.MAX_VALUE || maxBot - minTop <= screenH) return null;
-        if (current == Integer.MIN_VALUE) current = minTop;
-        if (current < minTop) current = minTop;
-        if (current > maxBot) current = maxBot;
-        return new int[]{minTop, maxBot, current};
+        if (!have) return null;
+        return new int[]{min, max, current};
     }
 
     private static int pagesOf(AccessibilityNodeInfo node, int screenH) {

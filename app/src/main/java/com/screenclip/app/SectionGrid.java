@@ -8,6 +8,8 @@ final class SectionGrid {
     static final int NONE = 0;
     static final int PIXEL = 1;
     static final int PAGE = 2;
+    /** 一覧の項目番号。ページ番号とは別で、1項目を1区間にする。 */
+    static final int LIST = 3;
 
     /** RangeInfo の種別。Android の定数と同じ値。 */
     static final int RANGE_INT = 0;
@@ -41,9 +43,14 @@ final class SectionGrid {
         return (span + cell - 1) / cell;
     }
 
-    /** ページ番号が違うなら、差が 1 でも同じ画面ではない。 */
+    /** ページ番号か一覧の項目番号。どちらも番号のまま区間にする。 */
+    static boolean indexed(int kind) {
+        return kind == PAGE || kind == LIST;
+    }
+
+    /** ページ番号が違うなら、差が 1 でも同じ画面ではない。項目番号も同じ。 */
     static boolean samePlace(int kind, int start, int end) {
-        if (kind == PAGE) return start == end;
+        if (indexed(kind)) return start == end;
         if (kind == PIXEL) return Math.abs(end - start) <= 8;
         return false;
     }
