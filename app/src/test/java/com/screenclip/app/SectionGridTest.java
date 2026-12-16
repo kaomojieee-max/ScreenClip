@@ -58,15 +58,20 @@ public class SectionGridTest {
         expect(pieces.length == 2 && pieces[0][0] == 40 && pieces[0][1] == 100
                         && pieces[1][0] == 100 && pieces[1][1] == 220,
                 "a captured span is cut on the remembered edges");
-        int[] coveredTop = new int[]{1000};
-        int[] coveredBot = new int[]{0};
-        int[][] bottomFirst = SectionGrid.takeUncovered(new int[]{0, 1000}, coveredTop, coveredBot, 600, 1000);
+        int[][] spanTop = new int[][]{new int[4]};
+        int[][] spanBot = new int[][]{new int[4]};
+        int[] spanCount = new int[]{0};
+        int[] one = new int[]{0, 1000};
+        int[][] bottomFirst = SectionGrid.takeUncovered(one, spanTop, spanBot, spanCount, 600, 1000);
         expect(bottomFirst.length == 1 && bottomFirst[0][0] == 600 && bottomFirst[0][1] == 1000,
                 "the bottom of a section can be stored first");
-        int[][] upperLater = SectionGrid.takeUncovered(new int[]{0, 1000}, coveredTop, coveredBot, 0, 600);
-        expect(upperLater.length == 1 && upperLater[0][0] == 0 && upperLater[0][1] == 600,
-                "the top of that section is kept when walking upward");
-        int[][] repeat = SectionGrid.takeUncovered(new int[]{0, 1000}, coveredTop, coveredBot, 0, 1000);
+        int[][] upperLater = SectionGrid.takeUncovered(one, spanTop, spanBot, spanCount, 0, 400);
+        expect(upperLater.length == 1 && upperLater[0][0] == 0 && upperLater[0][1] == 400,
+                "a separate upper piece is kept");
+        int[][] hole = SectionGrid.takeUncovered(one, spanTop, spanBot, spanCount, 400, 600);
+        expect(hole.length == 1 && hole[0][0] == 400 && hole[0][1] == 600,
+                "the gap between two pieces is not treated as already covered");
+        int[][] repeat = SectionGrid.takeUncovered(one, spanTop, spanBot, spanCount, 0, 1000);
         expect(repeat.length == 0, "a section already in the image is not added again");
 
         int rawH = 50 * h;

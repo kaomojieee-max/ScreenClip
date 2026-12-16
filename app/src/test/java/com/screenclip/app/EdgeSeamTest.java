@@ -45,7 +45,25 @@ public class EdgeSeamTest {
         }
         StitchMath.Edge gone = StitchMath.exclusiveBottom(upperTex, alien, w, h);
         expect(gone.apart && !gone.matched, "a page with no shared row is separate");
+        int[] upperMark = marked(w, h, 0);
+        int[] shortTop = marked(w, h, h - 10);
+        StitchMath.Edge seam = StitchMath.junction(shortTop, upperMark, w, h);
+        expect(seam.matched && seam.dy == h - 10 && !seam.apart,
+                "a short overlap is the seam, dy " + seam.dy);
+        StitchMath.Edge split = StitchMath.junction(upperTex, alien, w, h);
+        expect(split.apart && !split.matched, "no shared top edge means the pages do not overlap");
         System.out.println("EdgeSeamTest ok");
+    }
+
+    private static int[] marked(int w, int h, int shift) {
+        int[] px = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int lum = Math.min(250, 15 + x + (y + shift) * 3);
+                px[y * w + x] = 0xff000000 | (lum << 16) | (lum << 8) | lum;
+            }
+        }
+        return px;
     }
 
     private static int[] textured(int w, int h, int shift) {

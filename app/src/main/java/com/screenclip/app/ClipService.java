@@ -138,16 +138,18 @@ public class ClipService extends AccessibilityService
     private boolean openFlipped;
     private float rawAtStart = Float.NaN;
     private float rawAtEnd = Float.NaN;
-    /** 画素の区間で、足した範囲の上端と下端。空の区間は上端が下端より大きい。 */
-    private int[] sectionCoveredTop = new int[0];
-    private int[] sectionCoveredBot = new int[0];
+    /** 画素の区間ごとに、覆った範囲。離れた穴は一つの区間にまとめない。 */
+    private int[][] sectionSpanTop = new int[0][];
+    private int[][] sectionSpanBot = new int[0][];
+    private int[] sectionSpanCount = new int[0];
     private boolean sectionSurveying;
     /** 0 は上へ、1 は下へ、2 は元の位置へ戻る。 */
     private int surveyPhase;
     private int surveyMoves;
     private int surveyLimit;
     private int surveyAnchor;
-    private float pendingSurveyTap = Float.NaN;
+    private boolean surveyReachedTop;
+    private boolean surveyReachedBottom;
     private int scrollKind = SectionGrid.NONE;
     private int startKind = SectionGrid.NONE;
     private int endKind = SectionGrid.NONE;
@@ -972,10 +974,12 @@ public class ClipService extends AccessibilityService
         openFlipped = false;
         rawAtStart = Float.NaN;
         rawAtEnd = Float.NaN;
-        sectionCoveredTop = new int[0];
-        sectionCoveredBot = new int[0];
+        sectionSpanTop = new int[0][];
+        sectionSpanBot = new int[0][];
+        sectionSpanCount = new int[0];
         sectionSurveying = false;
-        pendingSurveyTap = Float.NaN;
+        surveyReachedTop = false;
+        surveyReachedBottom = false;
         scrollAtStart = -1;
         scrollAtEnd = -1;
         scrollKind = SectionGrid.NONE;
@@ -1074,7 +1078,6 @@ public class ClipService extends AccessibilityService
         String ready = sectionReadyMessage();
         if (sectionPlanKind == SectionGrid.PIXEL
                 && sectionPlanMax - sectionPlanMin > Math.max(1, rangeScreenH)) {
-            toast(ready);
             startEdgeSurvey();
             return;
         }
@@ -1109,8 +1112,9 @@ public class ClipService extends AccessibilityService
             return getString(R.string.toast_range_region);
         }
         plannedSections = new int[0];
-        sectionCoveredTop = new int[0];
-        sectionCoveredBot = new int[0];
+        sectionSpanTop = new int[0][];
+        sectionSpanBot = new int[0][];
+        sectionSpanCount = new int[0];
         sectionPlanKind = SectionGrid.NONE;
         return getString(R.string.toast_range_region);
     }
@@ -1118,25 +1122,30 @@ public class ClipService extends AccessibilityService
     private void rememberSectionEdges(int[] edges) {
         plannedSections = edges == null ? new int[0] : edges;
         int slots = Math.max(0, plannedSections.length - 1);
-        sectionCoveredTop = new int[slots];
-        sectionCoveredBot = new int[slots];
+        sectionSpanTop = new int[slots][];
+        sectionSpanBot = new int[slots][];
+        sectionSpanCount = new int[slots];
         for (int i = 0; i < slots; i++) {
-            sectionCoveredTop[i] = plannedSections[i + 1];
-            sectionCoveredBot[i] = plannedSections[i];
+            sectionSpanTop[i] = new int[8];
+            sectionSpanBot[i] = new int[8];
         }
     }
 
-    /** 選択の前に、上端と下端まで塊の境目を読む。終わったら元の位置に戻って確かめる。 */
+    /** 選択の前に、上端と下端まで塊の境目を読む。元の位置に戻るまで選択は始めない。 */
     private void startEdgeSurvey() {
         sectionSurveying = true;
         surveyPhase = 0;
         surveyMoves = 0;
-        pendingSurveyTap = Float.NaN;
+        surveyReachedTop = false;
+        surveyReachedBottom = false;
         int span = Math.max(0, sectionPlanMax - sectionPlanMin);
         int screen = Math.max(1, rangeScreenH);
-        surveyLimit = Math.min(60, Math.max(8, (span + screen - 1) / screen + 2));
+        int screens = (span + screen - 1) / screen;
+        surveyLimit = Math.min(100, Math.max(8, screens * 2 + 2));
         ContentSections.Mark mark = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
         surveyAnchor = mark.current;
+        if (markLabel != null) markLabel.setText(R.string.toast_range_reading);
+        toast(getString(R.string.toast_range_reading));
         surveyStep();
     }
 
@@ -1145,16 +1154,19 @@ public class ClipService extends AccessibilityService
         ContentSections.Mark now = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
         if (surveyPhase == 0) {
             boolean atTop = now.kind == SectionGrid.PIXEL && now.current <= sectionPlanMin + 2;
+            if (atTop) surveyReachedTop = true;
             if (surveyMoves >= surveyLimit || atTop) {
                 surveyPhase = 1;
                 surveyMoves = 0;
             } else if (!ContentSections.scrollOne(getRootInActiveWindow(), false)) {
+                surveyReachedTop = true;
                 surveyPhase = 1;
                 surveyMoves = 0;
             } else {
                 surveyMoves++;
                 main.postDelayed(() -> {
                     absorbSurveyEdges();
+                    noteSurveyEnd(true);
                     surveyStep();
                 }, 70);
                 return;
@@ -1163,16 +1175,19 @@ public class ClipService extends AccessibilityService
         if (surveyPhase == 1) {
             now = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
             boolean atBottom = now.kind == SectionGrid.PIXEL && now.current >= sectionPlanMax - 2;
+            if (atBottom) surveyReachedBottom = true;
             if (surveyMoves >= surveyLimit || atBottom) {
                 surveyPhase = 2;
                 surveyMoves = 0;
             } else if (!ContentSections.scrollOne(getRootInActiveWindow(), true)) {
+                surveyReachedBottom = true;
                 surveyPhase = 2;
                 surveyMoves = 0;
             } else {
                 surveyMoves++;
                 main.postDelayed(() -> {
                     absorbSurveyEdges();
+                    noteSurveyEnd(false);
                     surveyStep();
                 }, 70);
                 return;
@@ -1180,28 +1195,45 @@ public class ClipService extends AccessibilityService
         }
         now = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
         boolean home = now.kind == SectionGrid.PIXEL && Math.abs(now.current - surveyAnchor) <= 8;
-        if (home || surveyMoves >= surveyLimit * 2) {
-            finishEdgeSurvey(home);
+        if (home) {
+            finishEdgeSurvey(true);
+            return;
+        }
+        if (surveyMoves >= surveyLimit * 2) {
+            finishEdgeSurvey(false);
             return;
         }
         boolean backward = now.kind != SectionGrid.PIXEL || now.current > surveyAnchor;
-        ContentSections.scrollOne(getRootInActiveWindow(), !backward);
+        if (!ContentSections.scrollOne(getRootInActiveWindow(), !backward)) {
+            finishEdgeSurvey(false);
+            return;
+        }
         surveyMoves++;
         main.postDelayed(this::surveyStep, 70);
     }
 
+    /** 動かなくなった端は、そこが文書の端。回数で止めただけなら、把握したことにしない。 */
+    private void noteSurveyEnd(boolean upward) {
+        ContentSections.Mark now = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
+        if (now.kind != SectionGrid.PIXEL) return;
+        if (upward && now.current <= sectionPlanMin + 2) surveyReachedTop = true;
+        if (!upward && now.current >= sectionPlanMax - 2) surveyReachedBottom = true;
+    }
+
     private void finishEdgeSurvey(boolean home) {
-        sectionSurveying = false;
-        int sections = Math.max(0, plannedSections.length - 1);
-        if (sections > 1) toast(getString(R.string.toast_range_pages, sections));
         if (!home) {
-            ContentSections.Mark now = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
-            home = now.kind == SectionGrid.PIXEL && Math.abs(now.current - surveyAnchor) <= 8;
+            sectionSurveying = false;
+            toast(getString(R.string.toast_range_not_home));
+            cancelRange(false);
+            return;
         }
-        if (!Float.isNaN(pendingSurveyTap)) {
-            float y = pendingSurveyTap;
-            pendingSurveyTap = Float.NaN;
-            if (home) onRangePoint(y);
+        sectionSurveying = false;
+        if (markLabel != null) markLabel.setText(R.string.range_hint_start);
+        int sections = Math.max(0, plannedSections.length - 1);
+        if (surveyReachedTop && surveyReachedBottom && sections > 1) {
+            toast(getString(R.string.toast_range_pages, sections));
+        } else {
+            toast(getString(R.string.toast_range_tap_start));
         }
     }
 
@@ -1224,8 +1256,8 @@ public class ClipService extends AccessibilityService
 
     private void onRangePoint(float rawY) {
         if (stitching) return;
-        if (sectionSurveying && rangePhase == RANGE_START) {
-            pendingSurveyTap = rawY;
+        if (sectionSurveying) {
+            toast(getString(R.string.toast_range_reading));
             return;
         }
         int y = Math.round(rawY);
@@ -2106,14 +2138,32 @@ public class ClipService extends AccessibilityService
                 stepPage(token);
                 return;
             }
-            if (rows.apart && apartIsAdjacent(index)) {
+            StitchMath.Edge joint = SectionPages.junction(earlier, sectionPrev);
+            if (joint.matched && joint.dy > 4 && joint.dy < earlier.getHeight()) {
+                commitLowerTail(earlier, joint.dy);
+                pageLowerIsEnd = false;
+                if (index == scrollAtStart && tryFinishAtStart(token, earlier, false)) {
+                    if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
+                    return;
+                }
+                if (index != pageHeld && routePos > 0) routePos--;
+                pageHeld = index;
+                int saved = earlier.getHeight() - joint.dy;
+                holdPrev(earlier);
+                savedFromRow = saved;
+                stepFailures = 0;
+                gestureSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 35 / 100);
+                stepPage(token);
+                return;
+            }
+            if (joint.apart && Math.abs(index - pageHeld) == 1) {
                 keepPageRemainder(token, earlier, index);
                 return;
             }
         } else if (!edge.matched) {
-            StitchMath.Edge rows = SectionPages.exclusive(sectionPrev, earlier);
-            if (rows.matched && rows.dy > 4 && rows.dy < h) edge = rows;
-            else if (rows.apart && apartIsAdjacent(index)) {
+            StitchMath.Edge joint = SectionPages.junction(sectionPrev, earlier);
+            if (joint.matched && joint.dy > 4 && joint.dy < h) edge = joint;
+            else if (joint.apart && Math.abs(index - pageHeld) == 1) {
                 keepPageRemainder(token, earlier, index);
                 return;
             }
@@ -2136,13 +2186,6 @@ public class ClipService extends AccessibilityService
         }
         earlier.recycle();
         scrollBy(pageStep <= 0, gestureSpan, () -> missPage(token));
-    }
-
-    /** 隣のページか、すでに短い移動で、行を共有しないときだけ残りを足す。 */
-    private boolean apartIsAdjacent(int index) {
-        if (Math.abs(index - pageHeld) == 1) return true;
-        int minSpan = Math.max(dp(48), Math.max(1, rangeScreenH) * 12 / 100);
-        return index == pageHeld && gestureSpan <= minSpan;
     }
 
     /** 下の画面の、上の画面に無い行だけを足す。 */
@@ -2369,7 +2412,8 @@ public class ClipService extends AccessibilityService
 
     /** 覚えた境目で分けて、まだ覆っていない行だけ足す。 */
     private void placeSections(Bitmap frame, int frameTop, int docFrom, int docTo, boolean prepend) {
-        int[][] pieces = SectionGrid.takeUncovered(plannedSections, sectionCoveredTop, sectionCoveredBot, docFrom, docTo);
+        int[][] pieces = SectionGrid.takeUncovered(
+                plannedSections, sectionSpanTop, sectionSpanBot, sectionSpanCount, docFrom, docTo);
         if (prepend) {
             for (int i = pieces.length - 1; i >= 0; i--) {
                 addFrameRows(frame, pieces[i][0] - frameTop, pieces[i][1] - frameTop, true);
@@ -2500,12 +2544,13 @@ public class ClipService extends AccessibilityService
         StitchMath.Edge edge = openDown
                 ? SectionPages.pageEdge(sectionPrev, earlier)
                 : SectionPages.pageEdge(earlier, sectionPrev);
+        int shortStep = Math.max(dp(48), Math.max(1, rangeScreenH) * 18 / 100);
         if (!edge.matched && openDown) {
-            StitchMath.Edge rows = SectionPages.exclusive(earlier, sectionPrev);
-            if (rows.matched && rows.dy > 4 && rows.dy < earlier.getHeight()) {
-                commitLowerTail(earlier, rows.dy);
+            StitchMath.Edge joint = SectionPages.junction(earlier, sectionPrev);
+            if (joint.matched && joint.dy > 4 && joint.dy < earlier.getHeight()) {
+                commitLowerTail(earlier, joint.dy);
                 pageLowerIsEnd = false;
-                int saved = earlier.getHeight() - rows.dy;
+                int saved = earlier.getHeight() - joint.dy;
                 holdPrev(earlier);
                 savedFromRow = saved;
                 stepFailures = 0;
@@ -2513,14 +2558,14 @@ public class ClipService extends AccessibilityService
                 stepOpen(token);
                 return;
             }
-            if (rows.apart && gestureSpan <= Math.max(dp(48), Math.max(1, rangeScreenH) * 18 / 100)) {
+            if (joint.apart && gestureSpan <= shortStep) {
                 keepOpenFrame(token, earlier);
                 return;
             }
         } else if (!edge.matched) {
-            StitchMath.Edge rows = SectionPages.exclusive(sectionPrev, earlier);
-            if (rows.matched && rows.dy > 4 && rows.dy < h) edge = rows;
-            else if (rows.apart && gestureSpan <= Math.max(dp(48), Math.max(1, rangeScreenH) * 18 / 100)) {
+            StitchMath.Edge joint = SectionPages.junction(sectionPrev, earlier);
+            if (joint.matched && joint.dy > 4 && joint.dy < h) edge = joint;
+            else if (joint.apart && gestureSpan <= shortStep) {
                 keepOpenFrame(token, earlier);
                 return;
             }
@@ -2767,7 +2812,6 @@ public class ClipService extends AccessibilityService
         openUnverified = false;
         openFlipped = false;
         sectionSurveying = false;
-        pendingSurveyTap = Float.NaN;
         startKind = SectionGrid.NONE;
         endKind = SectionGrid.NONE;
         following = false;

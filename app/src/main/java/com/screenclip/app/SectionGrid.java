@@ -152,43 +152,87 @@ final class SectionGrid {
     }
 
     /**
-     * まだ覆っていない行だけを返す。区間ごとに、足した上端と下端の両方を覚える。
+     * まだ覆っていない行だけを返す。区間の中の覆いは、離れたまま複数持てる。
+     * 0..400 と 600..1000 を足しても、400..600 は覆ったことにしない。
      * 下側を先に足しても、あとから上側は捨てない。重なる行は返さない。
-     * 空の区間は、coveredTop が coveredBot より大きい。
      */
-    static int[][] takeUncovered(int[] edges, int[] coveredTop, int[] coveredBot, int docFrom, int docTo) {
+    static int[][] takeUncovered(int[] edges, int[][] spanTop, int[][] spanBot, int[] spanCount,
+                                 int docFrom, int docTo) {
         if (docTo - docFrom < 1) return new int[0][];
-        if (edges == null || edges.length < 2 || coveredTop == null || coveredBot == null) {
+        if (edges == null || edges.length < 2 || spanTop == null || spanBot == null || spanCount == null) {
             return new int[][]{new int[]{docFrom, docTo}};
         }
-        int slots = Math.min(edges.length - 1, Math.min(coveredTop.length, coveredBot.length));
-        int[][] tmp = new int[slots * 2][];
+        int slots = Math.min(edges.length - 1, spanCount.length);
+        int[][] tmp = new int[Math.max(1, slots * 4)][];
         int n = 0;
         for (int i = 0; i < slots; i++) {
             int a = Math.max(docFrom, edges[i]);
             int b = Math.min(docTo, edges[i + 1]);
-            if (b - a < 1) continue;
-            boolean empty = coveredTop[i] > coveredBot[i];
-            if (empty) {
-                tmp[n++] = new int[]{a, b};
-                coveredTop[i] = a;
-                coveredBot[i] = b;
-                continue;
+            if (b - a < 1 || spanTop[i] == null) continue;
+            int before = n;
+            int cursor = a;
+            int count = Math.max(0, spanCount[i]);
+            for (int s = 0; s < count; s++) {
+                int st = spanTop[i][s];
+                int sb = spanBot[i][s];
+                if (sb <= cursor) continue;
+                if (st >= b) break;
+                int cut = Math.min(st, b);
+                if (cut - cursor >= 1 && n < tmp.length) tmp[n++] = new int[]{cursor, cut};
+                cursor = Math.max(cursor, sb);
             }
-            if (a < coveredTop[i]) {
-                int hi = Math.min(b, coveredTop[i]);
-                if (hi - a >= 1) tmp[n++] = new int[]{a, hi};
-                coveredTop[i] = a;
-            }
-            if (b > coveredBot[i]) {
-                int lo = Math.max(a, coveredBot[i]);
-                if (b - lo >= 1) tmp[n++] = new int[]{lo, b};
-                coveredBot[i] = Math.max(coveredBot[i], b);
-            }
+            if (b - cursor >= 1 && n < tmp.length) tmp[n++] = new int[]{cursor, b};
+            for (int p = before; p < n; p++) rememberSpan(spanTop, spanBot, spanCount, i, tmp[p][0], tmp[p][1]);
         }
         int[][] out = new int[n][];
         System.arraycopy(tmp, 0, out, 0, n);
         return out;
+    }
+
+    /** 触れている覆いだけを一つにする。離れた穴は埋めない。 */
+    private static void rememberSpan(int[][] spanTop, int[][] spanBot, int[] spanCount,
+                                    int slot, int from, int to) {
+        if (to - from < 1 || spanTop[slot] == null) return;
+        int cap = spanTop[slot].length;
+        int count = spanCount[slot];
+        for (int s = 0; s < count; s++) {
+            if (to < spanTop[slot][s] || from > spanBot[slot][s]) continue;
+            spanTop[slot][s] = Math.min(spanTop[slot][s], from);
+            spanBot[slot][s] = Math.max(spanBot[slot][s], to);
+            compactSpans(spanTop[slot], spanBot[slot], spanCount, slot);
+            return;
+        }
+        if (count >= cap) return;
+        int at = count;
+        for (int s = 0; s < count; s++) {
+            if (from < spanTop[slot][s]) {
+                at = s;
+                break;
+            }
+        }
+        for (int s = count; s > at; s--) {
+            spanTop[slot][s] = spanTop[slot][s - 1];
+            spanBot[slot][s] = spanBot[slot][s - 1];
+        }
+        spanTop[slot][at] = from;
+        spanBot[slot][at] = to;
+        spanCount[slot] = count + 1;
+    }
+
+    private static void compactSpans(int[] top, int[] bot, int[] spanCount, int slot) {
+        int count = spanCount[slot];
+        int w = 0;
+        for (int s = 0; s < count; s++) {
+            if (w > 0 && top[s] <= bot[w - 1]) {
+                bot[w - 1] = Math.max(bot[w - 1], bot[s]);
+                top[w - 1] = Math.min(top[w - 1], top[s]);
+            } else {
+                top[w] = top[s];
+                bot[w] = bot[s];
+                w++;
+            }
+        }
+        spanCount[slot] = w;
     }
 
     /**

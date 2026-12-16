@@ -55,6 +55,8 @@
     <string name="toast_range_start">範囲の開始位置をタップしてください</string>
     <string name="toast_range_tap_start">開始位置をタップしてください</string>
     <string name="toast_range_pages">スクロール全体をおよそ%1$d区間と把握しました。開始位置をタップしてください</string>
+    <string name="toast_range_reading">文書の区間を見ています。元の画面に戻るまで、開始は選べません</string>
+    <string name="toast_range_not_home">元の画面に戻れなかったので、開始の選択は始めていません</string>
     <string name="toast_range_blocks">今の画面の内容を%1$d個の範囲に分けました。開始位置をタップしてください</string>
     <string name="toast_range_region">スクロールする範囲を把握しました。開始位置をタップしてください</string>
     <string name="toast_range_incomplete">開始から終了までを一続きで撮れなかったので、画像は保存していません</string>

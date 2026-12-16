@@ -300,6 +300,27 @@ final class StitchMath {
         return new Edge(0, false, false);
     }
 
+    /**
+     * lower の上端が upper のどこにあるか。
+     * 上端が upper に無いときだけ apart。小さい重なりでも、上端が見つかれば matched。
+     */
+    static Edge junction(int[] lower, int[] upper, int w, int h) {
+        if (lower == null || upper == null || w < 8 || h < 40) return new Edge(0, false, false);
+        int band = 8;
+        int x0 = w / 8;
+        int x1 = Math.max(x0 + 1, w - w / 8);
+        int step = Math.max(1, (x1 - x0) / 16);
+        Band top = searchBand(upper, lower, w, h, 0, band, x0, x1, step);
+        if (top.contrast < 12) {
+            int y = Math.min(h / 10, 24);
+            top = searchBand(upper, lower, w, h, y, band, x0, x1, step);
+        }
+        if (top.contrast < 12) return new Edge(0, false, false);
+        if (top.mad <= 8 && top.dy > 4 && top.dy < h) return new Edge(top.dy, true, false);
+        if (top.mad >= 28) return new Edge(0, false, true);
+        return new Edge(0, false, false);
+    }
+
     private static int rowContrast(int[] img, int w, int y, int x0, int x1, int step) {
         int min = 255;
         int max = 0;
