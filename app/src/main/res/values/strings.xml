@@ -20,7 +20,7 @@
     <string name="clear_url">消去</string>
     <string name="auto_send">送信ボタンまで自動で押す</string>
     <string name="return_back">送信後に元のアプリへ戻る</string>
-    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）\n・2回タップ → 何もしません\n・3回タップ → 範囲撮影。自分でスクロールし、もう一度1回タップで1枚につなぐ\n・処理中はゆっくり膨らみ、細い輪が静かに回ります。送信中は矢印が少し持ち上がります\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
+    <string name="usage">使い方\n・1回タップ → 今の画面をコピー（連続タップと区別するため、少し待ってから撮ります）\n・2回タップ → 何もしません\n・3回タップ → 範囲撮影。自分でスクロールし、もう一度1回タップで1枚につなぐ\n・処理中は「・・・」が順番に浮かびます。送信中は矢印が少し持ち上がります\n・ドラッグ → 好きな位置へ移動（位置は覚えています）\n・下の ✕ にドロップ、または長押し → 終了\n・貼り付けは、キーボードのクリップボード、または入力欄の長押し →「貼り付け」</string>
 
     <string name="section_look">ボタンの見た目</string>
     <string name="look_help">色・大きさ・形・アイコン・透明度。プレビューの通り、表示中のボタンにもすぐ反映されます。</string>
@@ -72,7 +72,7 @@
     <string name="toast_busy">処理中です</string>
     <string name="toast_fail">スクショに失敗しました（%1$d）</string>
     <string name="toast_too_fast">少し待ってからもう一度押してください</string>
-    <string name="toast_url_bad">このURLを開けませんでした</string>
+    <string name="toast_url_bad">URLを開けませんでした。画像はコピーしてあります</string>
     <string name="toast_no_input">チャットの入力欄が見つかりませんでした。画像はコピー済みです</string>
     <string name="toast_paste_failed">自動で貼り付けできませんでした。キーボードのクリップボードから貼り付けてください</string>
     <string name="toast_pasted">貼り付けました</string>
