@@ -45,14 +45,18 @@ public class CaptureConsentActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode == REQ && resultCode == RESULT_OK && data != null) {
+        boolean granted = requestCode == REQ && resultCode == RESULT_OK && data != null;
+        // この画面はアプリ本体とは別タスク。後ろへ下げてから閉じると、許可前のページに戻る。
+        moveTaskToBack(true);
+        if (granted) {
             Intent svc = new Intent(this, ProjectionService.class);
             svc.putExtra(ProjectionService.EXTRA_CODE, resultCode);
             svc.putExtra(ProjectionService.EXTRA_DATA, data);
             startForegroundService(svc);
-        } else {
+        } else if (requestCode == REQ) {
             ProjectionService.notifyDenied();
         }
         finish();
+        overridePendingTransition(0, 0);
     }
 }

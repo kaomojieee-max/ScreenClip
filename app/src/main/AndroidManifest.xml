@@ -45,7 +45,8 @@
             android:name=".CaptureConsentActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:launchMode="singleTask"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
             android:theme="@style/Theme.Transparent" />
 
         <activity
