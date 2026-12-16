@@ -17,6 +17,34 @@ public class StitchMathTest {
         expect(sameRow(stitched.pixels, stitched.width, stitched.header, a, w, 0), "header kept");
         StitchMath.Panorama dup = StitchMath.stitch(new int[][]{a, a}, w, h, null, 0, 0);
         expect(dup.height == one.height, "unchanged frame not appended " + dup.height);
+        StitchMath.Session gap = new StitchMath.Session();
+        gap.add(a, w, h, true, 0, 0);
+        int[] noise = new int[w * h];
+        for (int i = 0; i < noise.length; i++) noise[i] = 0xFF000000 | (i * 17);
+        gap.add(noise, w, h, true, 0, 0);
+        expect(gap.hasGap(), "unrelated frame is a gap");
+        StitchMath.Session smooth = new StitchMath.Session();
+        smooth.add(a, w, h, true, 0, 0);
+        smooth.add(b, w, h, true, 0, 0);
+        expect(!smooth.hasGap(), "overlap is not a gap");
+        StitchMath.Tape tape = new StitchMath.Tape();
+        tape.add(a, w, h, true, 0, 0);
+        tape.add(b, w, h, true, 0, 0);
+        tape.add(c, w, h, true, 0, 0);
+        expect(!tape.hasGap() && !tape.capped(), "tape overlap");
+        expect(tape.panoramaHeight() > h, "tape height " + tape.panoramaHeight());
+        StitchMath.Tape held = new StitchMath.Tape();
+        held.add(a, w, h, true, 0, 0);
+        held.add(a, w, h, true, 0, 0);
+        expect(!held.hasGap() && held.panoramaHeight() == h, "tape unchanged " + held.panoramaHeight());
+        StitchMath.Tape missed = new StitchMath.Tape();
+        missed.add(a, w, h, true, 0, 0);
+        missed.add(noise, w, h, true, 0, 0);
+        expect(missed.hasGap(), "tape gap");
+        StitchMath.Tape limited = new StitchMath.Tape(w * 8);
+        limited.add(a, w, h, true, 0, 0);
+        limited.add(b, w, h, true, 0, 0);
+        expect(limited.capped(), "tape hits the pixel cap");
         System.out.println("StitchMathTest ok");
     }
 

@@ -116,6 +116,58 @@ public class ClipService extends AccessibilityService
     private int previewToken;
     private int shotTries;
     private float savedButtonAlpha = 1f;
+    private boolean awaitingConsent;
+    private boolean limitStop;
+    private boolean following;
+    private boolean followLifted;
+    private boolean needStartFrame;
+    private int scrollEndGen;
+    private int startHoldToken;
+    private float followX;
+    private float followY;
+    private float followPrevX;
+    private float followPrevY;
+    private long followPrevAt;
+    private long followDownAt;
+    private final java.util.ArrayList<Float> followPts = new java.util.ArrayList<>();
+
+    private final ProjectionService.Listener projectionListener = new ProjectionService.Listener() {
+        @Override
+        public void onReady() {
+            main.post(() -> {
+                if (!awaitingConsent) return;
+                awaitingConsent = false;
+                openRangeUi();
+            });
+        }
+
+        @Override
+        public void onDenied() {
+            main.post(() -> {
+                awaitingConsent = false;
+                toast(getString(R.string.toast_range_denied));
+                cancelRange(false);
+            });
+        }
+
+        @Override
+        public void onStopped() {
+            main.post(() -> {
+                if (!rangeMode || stitching) return;
+                toast(getString(R.string.toast_range_denied));
+                cancelRange(false);
+            });
+        }
+
+        @Override
+        public void onLimit() {
+            main.post(() -> {
+                if (!rangeMode || stitching) return;
+                limitStop = true;
+                finishLongRange();
+            });
+        }
+    };
     private static final long MARK_PREVIEW_MS = 700;
     private static final long START_SEEN_MS = 450;
     private long lastRangeShot;
@@ -138,6 +190,7 @@ public class ClipService extends AccessibilityService
         prefs.registerOnSharedPreferenceChangeListener(this);
         wm = getSystemService(WindowManager.class);
         sender = new ChatSender(this, main);
+        ProjectionService.setListener(projectionListener);
         applyRunningState();
     }
 
@@ -184,6 +237,7 @@ public class ClipService extends AccessibilityService
         if (sender != null) sender.cancel();
         cancelRange(false);
         removeButton();
+        ProjectionService.setListener(null);
         ProjectionService.stop(this);
         busy = false;
         stitching = false;
@@ -785,6 +839,16 @@ public class ClipService extends AccessibilityService
             toast(getString(R.string.toast_busy));
             return;
         }
+        if (!ProjectionService.isReady()) {
+            awaitingConsent = true;
+            toast(getString(R.string.toast_range_need));
+            ProjectionService.requestConsent(this);
+            return;
+        }
+        openRangeUi();
+    }
+
+    private void openRangeUi() {
         if (rangeMode) cancelRange(false);
         rangePkg = currentForegroundPackage();
         rangeGen++;
@@ -800,8 +864,18 @@ public class ClipService extends AccessibilityService
         concealToken++;
         rangeStartY = -1;
         rangeEndY = -1;
+        limitStop = false;
+        following = false;
+        followLifted = false;
+        needStartFrame = false;
         rangeScreenH = Math.max(1, screenBounds().height());
         clearRangeFrames();
+        if (!ProjectionService.startRecording(new File(getCacheDir(), "range"))) {
+            rangeMode = false;
+            toast(getString(R.string.toast_range_denied));
+            return;
+        }
+        ProjectionService.setAcceptFrames(false);
         if (button != null) button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         showMarkLayer(true);
         setRangePhase(RANGE_START);
@@ -812,10 +886,18 @@ public class ClipService extends AccessibilityService
         if (stitching) return;
         int y = Math.round(rawY);
         if (rangePhase == RANGE_START) {
+            // 線を描く前の画面を残す。無ければ、スクロールが始まる前の次の画面を待つ。線は消さない。
+            boolean saved = ProjectionService.saveHeldFrame();
+            needStartFrame = !saved;
             rangeStartY = y;
             if (marks != null) marks.setStart(y);
             setRangePhase(RANGE_END);
             toast(getString(R.string.toast_range_tap_end));
+            if (!saved) {
+                final int gen = rangeGen;
+                final int token = ++startHoldToken;
+                main.postDelayed(() -> pollStartHold(gen, token, 0), 40);
+            }
             return;
         }
         if (rangePhase == RANGE_END) {
@@ -838,9 +920,48 @@ public class ClipService extends AccessibilityService
         final int token = ++previewToken;
         main.postDelayed(() -> {
             if (token != previewToken || !rangeMode || stitching || rangeEndY < 0) return;
-            wantEndShot = true;
-            pumpRangeShots();
+            captureStillFrame(this::finishLongRange);
         }, MARK_PREVIEW_MS);
+    }
+
+    /**
+     * 線を消したことで届くバッファを、画面が止まっていても保存する。
+     * 窓は外さない。開始タップでは呼ばない。
+     */
+    private void captureStillFrame(Runnable after) {
+        if (!rangeMode || stitching) return;
+        if (rangeShotBusy) {
+            revealEndAfterShot = after != null;
+            return;
+        }
+        rangeShotBusy = true;
+        final long mark = SystemClock.uptimeMillis();
+        final int gen = rangeGen;
+        concealVisuals();
+        main.postDelayed(() -> awaitHeld(mark, gen, 0, after), 70);
+    }
+
+    private void awaitHeld(long mark, int gen, int tries, Runnable after) {
+        if (gen != rangeGen || !rangeMode || stitching) {
+            rangeShotBusy = false;
+            return;
+        }
+        boolean fresh = ProjectionService.heldTime() >= mark;
+        if (fresh || tries >= 4) {
+            if (fresh) ProjectionService.saveHeldFrame();
+            else ProjectionService.saveHeldIfClean();
+            rangeShotBusy = false;
+            if (revealEndAfterShot) {
+                revealEndAfterShot = false;
+                revealVisuals();
+                scheduleEndPreview();
+                return;
+            }
+            revealVisuals();
+            if (after != null) after.run();
+            return;
+        }
+        main.postDelayed(() -> awaitHeld(mark, gen, tries + 1, after), 70);
     }
 
     private void pumpRangeShots() {
@@ -987,6 +1108,7 @@ public class ClipService extends AccessibilityService
 
     /** 線・ラベル・ボタンの絵だけ消す。窓は残し、タッチもフラグも変えない。 */
     private void concealVisuals() {
+        ProjectionService.setCaptureClean(true);
         if (marks != null) marks.setAlpha(0f);
         if (markLabel != null) markLabel.setAlpha(0f);
         if (button != null) {
@@ -997,9 +1119,24 @@ public class ClipService extends AccessibilityService
 
     private void revealVisuals() {
         if (!rangeMode) return;
+        ProjectionService.setCaptureClean(false);
         if (marks != null) marks.setAlpha(1f);
         if (markLabel != null) markLabel.setAlpha(1f);
         if (button != null) button.setAlpha(savedButtonAlpha > 0f ? savedButtonAlpha : 1f);
+    }
+
+    /**
+     * 開始線を描く前の画面がまだ無いとき、線が写っていないコマだけを待つ。
+     * 線が入った画面は開始コマにしない。スクロールでページが動く前の、線を消した画面も使う。
+     */
+    private void pollStartHold(int gen, int token, int tries) {
+        if (gen != rangeGen || token != startHoldToken || !needStartFrame) return;
+        if (ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
+            needStartFrame = false;
+            return;
+        }
+        if (followLifted) return;
+        if (tries < 25) main.postDelayed(() -> pollStartHold(gen, token, tries + 1), 40);
     }
 
     private void takeRangeShot(boolean required, int gen) {
@@ -1058,7 +1195,6 @@ public class ClipService extends AccessibilityService
             rangeEndY = -1;
             if (marks != null) marks.clearEnd();
             revealVisuals();
-            replayScroll(queuedX0, queuedY0, queuedX1, queuedY1, queuedDur);
             return;
         }
         queuedScroll = false;
@@ -1111,7 +1247,10 @@ public class ClipService extends AccessibilityService
         final int screenH = rangeScreenH;
         final boolean scrolled = rangeScrolled;
         if (scrolled && frames.size() < 2) {
-            main.post(() -> toast(getString(R.string.toast_range_partial)));
+            for (File f : frames) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            rangeRestart(getString(R.string.toast_range_partial));
+            return;
         }
         final String pkg = rangePkg;
         final int gen = rangeGen;
@@ -1161,6 +1300,7 @@ public class ClipService extends AccessibilityService
                 if (b != null) bitmaps.add(b);
             }
             if (bitmaps.isEmpty()) return null;
+            if (scrolled && bitmaps.size() < 2) return null;
             Bitmap last = bitmaps.get(bitmaps.size() - 1);
             int frameH = last.getHeight();
             int sy = scaleY(startY, screenH, frameH);
@@ -1243,6 +1383,22 @@ public class ClipService extends AccessibilityService
         previewToken++;
         concealToken++;
         rangeGen++;
+        stitching = false;
+        rangeShotBusy = false;
+        following = false;
+        followLifted = true;
+        scrollEndGen++;
+        startHoldToken++;
+        limitStop = false;
+        ProjectionService.setAcceptFrames(false);
+        setMarkTouchable(true);
+        if (!send) {
+            ProjectionService.Recording rec = ProjectionService.stopRecording();
+            for (RangeAssembler.Shot s : rec.shots) {
+                if (s.file != null) //noinspection ResultOfMethodCallIgnored
+                    s.file.delete();
+            }
+        }
         if (send && was) {
             finishRange();
             return;
@@ -1272,49 +1428,280 @@ public class ClipService extends AccessibilityService
                     downY = e.getRawY();
                     downTime = e.getEventTime();
                     return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (rangePhase != RANGE_END) return true;
+                    float mx = e.getRawX() - downX;
+                    float my = e.getRawY() - downY;
+                    if (!following && !RangeSpan.isTap(mx, my, slop)) beginFollow(downX, downY);
+                    if (following) extendFollow(e.getRawX(), e.getRawY(), e.getEventTime());
+                    return true;
                 case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
                     float dx = e.getRawX() - downX;
                     float dy = e.getRawY() - downY;
-                    if (RangeSpan.isTap(dx, dy, slop)
+                    if (following) {
+                        finishFollow(e.getRawX(), e.getRawY(), e.getEventTime());
+                    } else if (e.getActionMasked() == MotionEvent.ACTION_UP
+                            && RangeSpan.isTap(dx, dy, slop)
                             && (rangePhase == RANGE_START || rangePhase == RANGE_END)) {
                         onRangePoint(e.getRawY());
-                    } else if (!RangeSpan.isTap(dx, dy, slop)) {
-                        replayScroll(downX, downY, e.getRawX(), e.getRawY(),
-                                e.getEventTime() - downTime);
                     }
                     return true;
                 default:
-                    return false;
+                    return true;
             }
         }
     }
 
     /**
-     * 指を動かした操作は位置の確定にしない。窓は外さず、ページのスクロール操作だけ渡す。
-     * 撮影中なら、その撮影が終わってから同じ動きを渡す。
+     * 開始と終了のタップは画面のどこでも受けるので、全面の窓がタッチを取る。
+     * 指が乗っているあいだに操作を送るとそのタッチが取り消されるので、経路を覚えておき、
+     * 指が離れてから1本だけ送る。そのあいだ窓はタッチ可のままにする。
      */
-    private void replayScroll(float x0, float y0, float x1, float y1, long durationMs) {
-        if (rangeShotBusy || stitching) {
-            queuedScroll = true;
-            queuedX0 = x0;
-            queuedY0 = y0;
-            queuedX1 = x1;
-            queuedY1 = y1;
-            queuedDur = durationMs;
-            return;
-        }
+    private void beginFollow(float x, float y) {
+        if (rangeShotBusy || stitching || rangePhase != RANGE_END) return;
         if (rangeEndY >= 0) {
             previewToken++;
             rangeEndY = -1;
             wantEndShot = false;
             if (marks != null) marks.clearEnd();
-            toast(getString(R.string.toast_range_tap_end));
         }
-        boolean forward = y1 < y0;
-        int steps = Math.max(1, Math.min(4, Math.round(Math.abs(y1 - y0) / Math.max(1, dp(72)))));
-        boolean moved = false;
-        for (int i = 0; i < steps; i++) moved |= scrollByNode(forward);
-        if (!moved) toast(getString(R.string.toast_range_no_scroll));
+        following = true;
+        followLifted = false;
+        followX = x;
+        followY = y;
+        followPrevX = x;
+        followPrevY = y;
+        followDownAt = SystemClock.uptimeMillis();
+        followPrevAt = followDownAt;
+        followPts.clear();
+        followPts.add(x);
+        followPts.add(y);
+        rangeShotBusy = true;
+        // 指が止まっていても MOVE は来ない。離すまで経路だけ覚え、窓はタッチ可のままにする。
+        concealVisuals();
+    }
+
+    private void extendFollow(float x, float y, long eventTime) {
+        if (followPts.size() < 160) {
+            followPts.add(x);
+            followPts.add(y);
+        }
+        long now = eventTime > 0 ? eventTime : SystemClock.uptimeMillis();
+        followPrevX = followX;
+        followPrevY = followY;
+        followPrevAt = now;
+        followX = x;
+        followY = y;
+    }
+
+    /**
+     * 指が離れてから、記録した経路を1本だけ送る。
+     * 指が乗っているあいだに送ると、そのタッチが取り消される。
+     */
+    private void finishFollow(float x, float y, long eventTime) {
+        if (followLifted) return;
+        following = false;
+        followLifted = true;
+        followX = x;
+        followY = y;
+        long now = eventTime > 0 ? eventTime : SystemClock.uptimeMillis();
+        float dt = Math.max(16f, now - followPrevAt);
+        float vx = (x - followPrevX) / dt;
+        float vy = (y - followPrevY) / dt;
+        float speed = (float) Math.hypot(vx, vy);
+        if (speed > 0.9f) {
+            float extra = Math.min(rangeScreenH * 2f, speed * 220f);
+            if (extra > 8f) {
+                followPts.add(x + vx / speed * extra);
+                followPts.add(y + vy / speed * extra);
+            }
+        }
+        final long fingerMs = Math.max(200L, now - followDownAt);
+        final int gen = rangeGen;
+        // 指は離れている。線を消した画面が届いてから送り、開始線は焼き込まない。
+        main.postDelayed(() -> sendRecordedPath(gen, fingerMs), 80);
+    }
+
+    private void sendRecordedPath(int gen, long fingerMs) {
+        if (gen != rangeGen || !rangeMode || stitching) {
+            rangeShotBusy = false;
+            setMarkTouchable(true);
+            return;
+        }
+        if (needStartFrame && ProjectionService.saveHeldWithoutStartLine(rangeStartY, rangeScreenH)) {
+            needStartFrame = false;
+        }
+        setMarkTouchable(false);
+        ProjectionService.watchForChange();
+        ProjectionService.setAcceptFrames(true);
+        long dur = replayPath(followPts, fingerMs);
+        final int endGen = ++scrollEndGen;
+        main.postDelayed(() -> {
+            if (endGen == scrollEndGen) endScrollCapture();
+        }, Math.min(dur + 220L, 2800L));
+    }
+
+    private long replayPath(java.util.List<Float> pts, long durationMs) {
+        if (pts.size() < 4) return 200L;
+        Path path = new Path();
+        path.moveTo(pts.get(0), pts.get(1));
+        float dist = 0f;
+        for (int i = 2; i + 1 < pts.size(); i += 2) {
+            path.lineTo(pts.get(i), pts.get(i + 1));
+            dist += (float) Math.hypot(pts.get(i) - pts.get(i - 2), pts.get(i + 1) - pts.get(i - 1));
+        }
+        long dur = Math.max(durationMs, (long) (dist / Math.max(1f, rangeScreenH) * 400f));
+        dur = Math.max(200L, Math.min(dur, 2500L));
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, dur))
+                .build();
+        dispatchGesture(gesture, null, null);
+        return dur;
+    }
+
+    private void endScrollCapture() {
+        scrollEndGen++;
+        ProjectionService.setAcceptFrames(false);
+        boolean moved = ProjectionService.contentDidChange();
+        if (!moved) {
+            boolean forward = followY < followPrevY;
+            if (scrollByNode(forward)) {
+                ProjectionService.setAcceptFrames(true);
+                main.postDelayed(() -> {
+                    ProjectionService.setAcceptFrames(false);
+                    finishScrollResult(ProjectionService.contentDidChange());
+                }, 280);
+                return;
+            }
+        }
+        finishScrollResult(moved);
+    }
+
+    private void finishScrollResult(boolean moved) {
+        rangeShotBusy = false;
+        ProjectionService.saveHeldIfClean();
+        setMarkTouchable(true);
+        following = false;
+        ProjectionService.endWatch();
+        if (moved) {
+            rangeScrolled = true;
+            if (marks != null) marks.setStartAbove(true);
+        } else if (rangeMode && !stitching) {
+            toast(getString(R.string.toast_range_no_scroll));
+        }
+        if (!rangeMode || stitching) return;
+        if (revealEndAfterShot || rangeEndY >= 0) {
+            revealEndAfterShot = false;
+            revealVisuals();
+            if (rangeEndY >= 0) scheduleEndPreview();
+            return;
+        }
+        revealVisuals();
+    }
+
+    private void setMarkTouchable(boolean touchable) {
+        if (markLp == null || markLayer == null || !markAttached || wm == null) return;
+        if (touchable) markLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        else markLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try {
+            wm.updateViewLayout(markLayer, markLp);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void finishLongRange() {
+        if (stitching) return;
+        stitching = true;
+        ProjectionService.setAcceptFrames(false);
+        revealVisuals();
+        toast(getString(R.string.toast_range_stitching));
+        setStatus(ButtonAppearance.STATUS_WORKING);
+        ProjectionService.Recording rec = ProjectionService.stopRecording();
+        final int startY = rangeStartY;
+        final int endY = rangeEndY;
+        final boolean haveEnd = endY >= 0 && !limitStop;
+        final boolean scrolled = rangeScrolled;
+        final int screenH = rec.screenH > 0 ? rec.screenH : rangeScreenH;
+        final String pkg = rangePkg;
+        final int gen = rangeGen;
+        hideMarkLayer();
+        io.execute(() -> {
+            RangeAssembler.Built built = null;
+            File file = null;
+            try {
+                built = RangeAssembler.build(rec.shots, startY, endY, screenH, scrolled, haveEnd);
+                if (built != null && !built.gap && built.bitmap != null) file = writePng(built.bitmap);
+            } catch (Throwable ex) {
+                Log.e(TAG, "range save", ex);
+            } finally {
+                if (built != null && built.bitmap != null && !built.bitmap.isRecycled()) built.bitmap.recycle();
+                for (RangeAssembler.Shot s : rec.shots) {
+                    if (s.file != null) //noinspection ResultOfMethodCallIgnored
+                        s.file.delete();
+                }
+            }
+            RangeAssembler.Built done = built;
+            if (file == null) {
+                String msg = done != null && done.gap
+                        ? getString(R.string.toast_range_gap)
+                        : getString(R.string.toast_range_empty);
+                main.post(() -> {
+                    if (gen != rangeGen) return;
+                    rangeRestart(msg);
+                });
+                return;
+            }
+            File out = file;
+            boolean cut = done != null && done.capped;
+            main.post(() -> {
+                if (gen != rangeGen) {
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                    return;
+                }
+                if (cut) toast(getString(R.string.toast_range_limit));
+                rangeMode = false;
+                limitStop = false;
+                busy = true;
+                setButtonShown(true);
+                setStatus(ButtonAppearance.STATUS_WORKING);
+                afterSaved(out, pkg);
+            });
+        });
+    }
+
+    /** 途中が飛んだ・画像が無いときは ✕ にしない。開始からやり直す。 */
+    private void rangeRestart(String message) {
+        stitching = false;
+        busy = false;
+        rangeShotBusy = false;
+        limitStop = false;
+        rangeScrolled = false;
+        following = false;
+        followLifted = false;
+        needStartFrame = false;
+        startHoldToken++;
+        rangeStartY = -1;
+        rangeEndY = -1;
+        wantEndShot = false;
+        revealEndAfterShot = false;
+        queuedScroll = false;
+        previewToken++;
+        rangeMode = true;
+        setMarkTouchable(true);
+        if (marks != null) marks.clearAll();
+        revealVisuals();
+        showMarkLayer(true);
+        setRangePhase(RANGE_START);
+        setStatus(ButtonAppearance.STATUS_IDLE);
+        if (!ProjectionService.startRecording(new File(getCacheDir(), "range"))) {
+            toast(getString(R.string.toast_range_denied));
+            cancelRange(false);
+            return;
+        }
+        ProjectionService.setAcceptFrames(false);
+        toast(message);
     }
 
     private boolean scrollByNode(boolean forward) {
