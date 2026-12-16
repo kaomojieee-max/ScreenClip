@@ -81,6 +81,18 @@ final class SectionGrid {
      * 1画面以上の移動は、あいだに写っていない内容があり得るので足さない。
      * @return 上の画面の行 {top, bottom}。使えなければ null。
      */
+    /**
+     * 画面上の行を、文書座標 [keepFrom, keepTo) に入る分だけ残す。
+     * 開始画像に既にある行と、開始タップより上は keep の外に置く。
+     */
+    static int[] clipToDocument(int frameTop, int rowTop, int rowBot, int keepFrom, int keepTo) {
+        if (rowBot <= rowTop || keepTo <= keepFrom) return null;
+        int a = Math.max(rowTop, keepFrom - frameTop);
+        int b = Math.min(rowBot, keepTo - frameTop);
+        if (b - a < 1) return null;
+        return new int[]{a, b};
+    }
+
     static int[] offsetSeam(int[] joints, int coveredFrom, int newTop, int frameH) {
         if (joints == null || joints.length < 2 || frameH <= 1) return null;
         if (!insidePlan(joints, coveredFrom) || !insidePlan(joints, newTop)) return null;

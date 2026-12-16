@@ -1039,12 +1039,12 @@ public class ClipService extends AccessibilityService
         if (mark.kind == SectionGrid.PAGE && mark.max > mark.min) {
             plannedSections = SectionGrid.pagesBetween(mark.min, mark.max);
             sectionPlanKind = SectionGrid.PAGE;
-            return getString(R.string.toast_range_pages, plannedSections.length);
+            return getString(R.string.toast_range_tap_start);
         }
         if (mark.kind == SectionGrid.PIXEL && mark.max - mark.min > Math.max(1, rangeScreenH) / 2) {
             plannedSections = SectionGrid.pixelJoints(mark.min, mark.max, rangeScreenH);
             sectionPlanKind = SectionGrid.PIXEL;
-            return getString(R.string.toast_range_pages, plannedSections.length - 1);
+            return getString(R.string.toast_range_tap_start);
         }
         plannedSections = new int[0];
         sectionPlanKind = SectionGrid.NONE;
@@ -1819,6 +1819,23 @@ public class ClipService extends AccessibilityService
             }
             coverDown = true;
         }
+        if (coverDown) {
+            int endTop = SectionGrid.top(SectionGrid.PIXEL, scrollAtEnd, h);
+            int[] tail = SectionGrid.rows(endTop, h, docEnd, docStart);
+            if (tail != null) addFrameRows(sectionEndBmp, tail[0], tail[1], false);
+            coveredFrom = Math.min(endTop + h, docStart);
+            if (coveredFrom >= docStart) {
+                deliverSectionImage(token, false);
+                return true;
+            }
+            stepBudget = SectionGrid.budget(docStart - coveredFrom, h);
+            stepFailures = 0;
+            sectionSteps = 0;
+            gestureSpan = Math.max(dp(48), h * 35 / 100);
+            if (sectionEndBmp != null) holdPrev(sectionEndBmp);
+            stepTowardStart(token);
+            return true;
+        }
         if (docEnd <= pageBottomStart) {
             // 終了タップは開始ページの中にある。終了より下は入れない。
             rangeEndY = docEnd - SectionGrid.top(scrollKind, scrollAtStart, h);
@@ -1924,9 +1941,10 @@ public class ClipService extends AccessibilityService
             boolean stillEnd = pageLowerIsEnd && !committed;
             if (!stillEnd) pageLowerIsEnd = false;
             if (index == scrollAtStart) {
-                earlier.recycle();
-                deliverSectionImage(token, false);
-                return;
+                if (tryFinishAtStart(token, earlier, false)) {
+                    if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
+                    return;
+                }
             }
             if (routePos > 0) routePos--;
             pageHeld = index;
@@ -2062,8 +2080,10 @@ public class ClipService extends AccessibilityService
         int offsetDy = coverDown ? newTop - coveredFrom : coveredFrom - newTop;
         StitchMath.Edge seen = sectionPrev == null ? null
                 : SectionPages.pageEdge(coverDown ? sectionPrev : earlier, coverDown ? earlier : sectionPrev);
-        boolean visual = seen != null && seen.matched && seen.dy > 4 && seen.dy < h;
-        boolean agree = visual && Math.abs(seen.dy - offsetDy) <= Math.max(16, seen.dy / 5);
+        int bmpH = Math.max(1, sectionPrev == null ? h : sectionPrev.getHeight());
+        int dyScreen = seen == null ? 0 : seen.dy * h / bmpH;
+        boolean visual = seen != null && seen.matched && dyScreen > 4 && dyScreen < h;
+        boolean agree = visual && Math.abs(dyScreen - offsetDy) <= Math.max(16, dyScreen / 5);
         if (!agree) {
             earlier.recycle();
             missUp(token);
@@ -2076,9 +2096,12 @@ public class ClipService extends AccessibilityService
             missUp(token);
             return;
         }
-        int rowTop = coverDown ? h - seen.dy : 0;
-        int rowBot = coverDown ? h : seen.dy;
-        if (rowBot > rowTop) addFrameRows(earlier, rowTop, rowBot, !coverDown);
+        int rawTop = coverDown ? h - dyScreen : 0;
+        int rawBot = coverDown ? h : dyScreen;
+        int keepFrom = coverDown ? docEnd : pageBottomStart;
+        int keepTo = coverDown ? docStart : Integer.MAX_VALUE / 4;
+        int[] clipped = SectionGrid.clipToDocument(newTop, rawTop, rawBot, keepFrom, keepTo);
+        if (clipped != null) addFrameRows(earlier, clipped[0], clipped[1], !coverDown);
         holdPrev(earlier);
         coveredFrom = coverDown ? newTop : Math.max(newTop, pageBottomStart);
         stepFailures = 0;

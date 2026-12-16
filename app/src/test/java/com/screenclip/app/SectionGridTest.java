@@ -29,6 +29,10 @@ public class SectionGridTest {
         int[] moved = SectionGrid.offsetSeam(joints, 2500, 1800, 1000);
         expect(moved != null && moved[0] == 0 && moved[1] == 700, "the joint distance is the seam");
         expect(SectionGrid.offsetSeam(joints, 2500, 1000, 1000) == null, "a jump of a full screen is not a seam");
+        int[] kept = SectionGrid.clipToDocument(0, 0, 400, 1000, 5000);
+        expect(kept == null, "rows inside the start screen are not added again");
+        int[] below = SectionGrid.clipToDocument(800, 0, 500, 1000, 5000);
+        expect(below != null && below[0] == 200 && below[1] == 500, "only rows below the start screen are kept");
         expect(SectionGrid.sectionCount(SectionGrid.PAGE, 1, 50, h) == 50, "plan remembers 50 pages");
 
         int rawH = 50 * h;

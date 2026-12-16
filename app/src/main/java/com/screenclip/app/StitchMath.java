@@ -243,28 +243,38 @@ final class StitchMath {
         int x0 = w / 8;
         int x1 = Math.max(x0 + 1, w - w / 8);
         int step = Math.max(1, (x1 - x0) / 24);
-        if (contrast(next, w, 4, band, x0, x1, step) < 14) return new Edge(0, false, false);
-        double best = 1e9;
-        double second = 1e9;
-        int bestDy = 0;
-        int secondDy = 0;
-        int last = h - band - 1;
-        for (int dy = 1; dy <= last; dy++) {
-            double mad = bandMad(next, w, 4, prev, w, 4 + dy, band, x0, x1, step);
-            if (mad < best) {
-                second = best;
-                secondDy = bestDy;
-                best = mad;
-                bestDy = dy;
-            } else if (mad < second) {
-                second = mad;
-                secondDy = dy;
+        int[] tops = {Math.max(4, h / 8), Math.max(4, h / 3)};
+        boolean anyContrast = false;
+        boolean allAbsent = true;
+        for (int top : tops) {
+            if (top + band >= h - 1) continue;
+            double spread = contrast(next, w, top, band, x0, x1, step);
+            if (spread < 14) continue;
+            anyContrast = true;
+            double best = 1e9;
+            double second = 1e9;
+            int bestDy = 0;
+            int secondDy = 0;
+            int last = h - band - 1;
+            for (int dy = 1; dy <= last; dy++) {
+                if (top + dy + band >= h) break;
+                double mad = bandMad(next, w, top, prev, w, top + dy, band, x0, x1, step);
+                if (mad < best) {
+                    second = best;
+                    secondDy = bestDy;
+                    best = mad;
+                    bestDy = dy;
+                } else if (mad < second) {
+                    second = mad;
+                    secondDy = dy;
+                }
             }
+            if (best <= 8 && (second > 12 || Math.abs(secondDy - bestDy) <= 2)) {
+                return new Edge(bestDy, true, false);
+            }
+            if (best < 28) allAbsent = false;
         }
-        if (best <= 8 && (second > 12 || Math.abs(secondDy - bestDy) <= 2)) {
-            return new Edge(bestDy, true, false);
-        }
-        if (best >= 28) return new Edge(0, false, true);
+        if (anyContrast && allAbsent) return new Edge(0, false, true);
         return new Edge(0, false, false);
     }
 
