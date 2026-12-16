@@ -196,7 +196,7 @@ final class SectionPages {
     /**
      * すでに足した帯と、これから足す画面が端で何行重なるか。
      * 重なりの候補 k ごとに、その k に対応する行どうしを比べる。
-     * 1行の比較が外れても、そこで止めない。合う最も長い k を返す。
+     * 白い余白が続いても、重なりをその分長くしない。
      */
     static int sharedEdge(Bitmap frame, Bitmap strip, boolean frameIsAbove) {
         if (frame == null || strip == null || frame.isRecycled() || strip.isRecycled()) return 0;

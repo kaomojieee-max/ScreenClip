@@ -58,10 +58,40 @@ public class EdgeSeamTest {
         int[] below = textured(w, h, h - overlap);
         int shared = StitchMath.sharedRows(above, h, below, h, w);
         expect(shared == overlap, "an overlap longer than one row is the long match, k " + shared);
-        int oneRow = StitchMath.sharedRows(above, h, textured(w, h, h - 1), h, w);
+        int[] upOne = new int[w * h];
+        int[] loOne = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int plain = 40 + x;
+                int rest = 200 - x;
+                int mark = 15 + x * 7;
+                upOne[y * w + x] = 0xff000000 | (plain << 16) | (plain << 8) | plain;
+                loOne[y * w + x] = 0xff000000 | (rest << 16) | (rest << 8) | rest;
+                if (y == h - 1) upOne[y * w + x] = 0xff000000 | (mark << 16) | (mark << 8) | mark;
+                if (y == 0) loOne[y * w + x] = 0xff000000 | (mark << 16) | (mark << 8) | mark;
+            }
+        }
+        int oneRow = StitchMath.sharedRows(upOne, h, loOne, h, w);
         expect(oneRow == 1, "a single shared row is one row, k " + oneRow);
         int none = StitchMath.sharedRows(above, h, alien, h, w);
         expect(none == 0, "different rows share no edge, k " + none);
+        int[] paper = new int[w * h];
+        for (int i = 0; i < paper.length; i++) paper[i] = 0xffffffff;
+        expect(StitchMath.sharedRows(paper, h, paper, h, w) == 0,
+                "a run of blank rows is not a longer overlap");
+        int band = 30;
+        int[] up = paper.clone();
+        int[] lo = paper.clone();
+        for (int i = 0; i < band; i++) {
+            for (int x = 0; x < w; x++) {
+                int v = 20 + (i * 9 + x * 5) % 180;
+                int px = 0xff000000 | (v << 16) | (v << 8) | v;
+                up[(h - band + i) * w + x] = px;
+                lo[i * w + x] = px;
+            }
+        }
+        int banded = StitchMath.sharedRows(up, h, lo, h, w);
+        expect(banded == band, "blank rows past the pattern are not part of the overlap, k " + banded);
         System.out.println("EdgeSeamTest ok");
     }
 

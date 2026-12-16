@@ -61,6 +61,7 @@ final class ContentSections {
         AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
         Mark mark = new Mark(SectionGrid.NONE, -1, 0, 0);
         if (scroll != null) {
+            scroll.refresh();
             AccessibilityNodeInfo.RangeInfo info = scroll.getRangeInfo();
             if (info != null) {
                 float span = info.getMax() - info.getMin();
@@ -70,6 +71,10 @@ final class ContentSections {
                 boolean collection = scroll.getCollectionInfo() != null;
                 int kind = SectionGrid.kindFor(info.getType(), span, screenH, collection);
                 if (kind != SectionGrid.NONE) mark = new Mark(kind, current, min, max);
+            }
+            if (mark.kind == SectionGrid.NONE) {
+                int[] extent = layoutExtent(scroll, screenH);
+                if (extent != null) mark = new Mark(SectionGrid.PIXEL, extent[2], extent[0], extent[1]);
             }
             if (scroll != root) scroll.recycle();
         }
@@ -84,6 +89,7 @@ final class ContentSections {
         AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
         float current = Float.NaN;
         if (scroll != null) {
+            scroll.refresh();
             AccessibilityNodeInfo.RangeInfo info = scroll.getRangeInfo();
             if (info != null) current = info.getCurrent();
             if (scroll != root) scroll.recycle();
@@ -122,6 +128,43 @@ final class ContentSections {
             if (found != null) return found;
         }
         return null;
+    }
+
+    /**
+     * 範囲の数値が無いとき、子の配置から文書の高さだけを読む。スクロールはしない。
+     * 画面の中に並んでいる子だけなら、文書全体とはみなさない。
+     * @return {min, max, current}。取れなければ null。
+     */
+    private static int[] layoutExtent(AccessibilityNodeInfo scroll, int screenH) {
+        int count = scroll.getChildCount();
+        if (count <= 0 || screenH <= 0) return null;
+        Rect host = new Rect();
+        scroll.getBoundsInScreen(host);
+        if (host.height() < 1) return null;
+        int minTop = Integer.MAX_VALUE;
+        int maxBot = Integer.MIN_VALUE;
+        int current = Integer.MIN_VALUE;
+        int[] indexes = new int[]{0, count - 1};
+        for (int index : indexes) {
+            AccessibilityNodeInfo child = scroll.getChild(index);
+            if (child == null) continue;
+            Rect parent = new Rect();
+            Rect screen = new Rect();
+            child.getBoundsInParent(parent);
+            child.getBoundsInScreen(screen);
+            child.recycle();
+            if (parent.height() < 32) continue;
+            if (parent.top < minTop) minTop = parent.top;
+            if (parent.bottom > maxBot) maxBot = parent.bottom;
+            if (screen.height() > 0 && screen.bottom > host.top && screen.top < host.bottom) {
+                current = parent.top - (screen.top - host.top);
+            }
+        }
+        if (minTop == Integer.MAX_VALUE || maxBot - minTop <= screenH) return null;
+        if (current == Integer.MIN_VALUE) current = minTop;
+        if (current < minTop) current = minTop;
+        if (current > maxBot) current = maxBot;
+        return new int[]{minTop, maxBot, current};
     }
 
     private static int pagesOf(AccessibilityNodeInfo node, int screenH) {

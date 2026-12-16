@@ -1096,7 +1096,7 @@ public class ClipService extends AccessibilityService
      * 選択の前に、文書を区間に分ける。スクロールはしない。
      * ページ番号がある文書は、1ページを1区間にする。
      * 画素の位置がある文書は、読めた先頭から末尾までを画面の高さで区切る。
-     * 位置が読めない文書は、ここからここまでとは区切らない。
+     * 範囲の数値が無くても、子の配置が画面より高ければ、その高さを区間にする。
      */
     private String sectionReadyMessage() {
         android.graphics.Rect bounds = screenBounds();
@@ -2186,8 +2186,7 @@ public class ClipService extends AccessibilityService
         int n = Math.min(pageRoute.length, Math.min(pageShots.length, pageFull.length));
         for (int i = 1; i < n; i++) {
             Bitmap shot = pageShots[i];
-            int minH = Math.max(1, rangeScreenH) * 2 / 5;
-            if (shot == null || shot.isRecycled() || shot.getHeight() < minH || !pageFull[i]) return false;
+            if (shot == null || shot.isRecycled() || shot.getHeight() < 1 || !pageFull[i]) return false;
         }
         if (pageShots.length > 0 && pageShots[0] != null) {
             boolean measured = pageMeasured != null && pageMeasured.length > 0 && pageMeasured[0];
@@ -2208,9 +2207,53 @@ public class ClipService extends AccessibilityService
         }
         if (slot < 0 || slot >= pageFull.length || slot >= pageShots.length) return;
         Bitmap shot = pageShots[slot];
-        int minH = Math.max(1, rangeScreenH) * 2 / 5;
-        boolean tall = shot != null && !shot.isRecycled() && shot.getHeight() >= minH;
-        pageFull[slot] = !heldTorn && tall;
+        boolean shotOk = shot != null && !shot.isRecycled() && shot.getHeight() >= 1;
+        if (!shotOk || heldTorn) {
+            pageFull[slot] = false;
+            return;
+        }
+        // 終了タップで切ったページは、短くてもそのタップまでが範囲である。
+        if (pageHeld == scrollAtEnd) {
+            pageFull[slot] = true;
+            return;
+        }
+        boolean measured = pageMeasured != null && slot < pageMeasured.length && pageMeasured[slot];
+        boolean oneScreen = heldMoves == 0 && !pageContentTallerThanScreen() && keptContentWindow(shot);
+        boolean measuredChain = measured && heldMoves > 0;
+        pageFull[slot] = oneScreen || measuredChain;
+    }
+
+    /** 今のページの中身が、画面より高いか。画面の外まで子が並んでいるときだけ。 */
+    private boolean pageContentTallerThanScreen() {
+        if (heldTops == null || heldBots == null || heldTops.length == 0 || rangeScreenH <= 0) return false;
+        int n = Math.min(heldTops.length, heldBots.length);
+        int top = heldTops[0];
+        int bot = heldBots[0];
+        for (int i = 1; i < n; i++) {
+            if (heldTops[i] < top) top = heldTops[i];
+            if (heldBots[i] > bot) bot = heldBots[i];
+        }
+        return bot - top > rangeScreenH * 11 / 10;
+    }
+
+    /** 画面に見えていた内容の大半が、そのページの画像に入っているか。 */
+    private boolean keptContentWindow(Bitmap shot) {
+        if (shot == null || rangeScreenH <= 0) return false;
+        int window = 0;
+        if (heldTops != null && heldBots != null && heldTops.length > 0) {
+            int n = Math.min(heldTops.length, heldBots.length);
+            int top = heldTops[0];
+            int bot = heldBots[0];
+            for (int i = 1; i < n; i++) {
+                if (heldTops[i] < top) top = heldTops[i];
+                if (heldBots[i] > bot) bot = heldBots[i];
+            }
+            top = Math.max(0, top);
+            bot = Math.min(rangeScreenH, bot);
+            window = Math.max(0, bot - top);
+        }
+        if (window <= 0) return shot.getHeight() >= rangeScreenH / 3;
+        return shot.getHeight() >= window * 3 / 5;
     }
 
     /** ページを移す。同じページの中で測って足した回数も覚える。 */
@@ -2471,11 +2514,6 @@ public class ClipService extends AccessibilityService
             return;
         }
         int newTop = SectionGrid.top(scrollKind, now.current, h);
-        if (sectionPrev != null && !framesLink(sectionPrev, earlier)) {
-            earlier.recycle();
-            undoSpan(token);
-            return;
-        }
         if (!coverDown) {
             if (newTop >= coveredFrom - 4 || newTop + h < coveredFrom - 2) {
                 earlier.recycle();
@@ -2503,15 +2541,6 @@ public class ClipService extends AccessibilityService
         stepFailures = 0;
         gestureSpan = Math.max(dp(48), h * 35 / 100);
         stepTowardStart(token);
-    }
-
-    /** 隣の画面と行を共有しているか。共有が測れない画面は、隙間のまま足さない。 */
-    private boolean framesLink(Bitmap left, Bitmap right) {
-        if (left == null || right == null) return false;
-        StitchMath.Edge down = SectionPages.junction(right, left);
-        if (down.matched && down.dy > 4 && down.dy < right.getHeight()) return true;
-        StitchMath.Edge up = SectionPages.junction(left, right);
-        return up.matched && up.dy > 4 && up.dy < left.getHeight();
     }
 
     /** 画素の範囲で、開始と終了のあいだに抜けが残っていないか。 */

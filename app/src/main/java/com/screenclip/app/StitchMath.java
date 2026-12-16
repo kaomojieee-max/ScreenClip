@@ -324,16 +324,61 @@ final class StitchMath {
     /**
      * 上の画像の下端と、下の画像の上端が何行同じか。
      * 重なりが k 行なら、下の i 行目は上の (高さ - k + i) 行目と比べる。
-     * k は 1 から順に足して、合わない小さい k で止めない。合うもののうち最も長い k を返す。
+     * 白い余白のように同じ行が続いても、その分は重なりを延ばさない。
+     * 模様のある行が一つの k に揃うときだけ、その k を返す。
      */
     static int sharedRows(int[] upper, int upperH, int[] lower, int lowerH, int w) {
         if (upper == null || lower == null || w < 8 || upperH < 1 || lowerH < 1) return 0;
         int max = Math.min(upperH, lowerH);
         int step = Math.max(1, w / 24);
-        for (int k = max; k >= 1; k--) {
-            if (overlapRowsMatch(upper, upperH, lower, w, k, step)) return k;
+        int[] tally = new int[max + 1];
+        voteOverlap(upper, upperH, lower, w, max, step, tally, 0, Math.min(max, 32), 1);
+        if (max > 32) {
+            int stride = Math.max(1, (max - 32) / 48);
+            voteOverlap(upper, upperH, lower, w, max, step, tally, 32, max, stride);
         }
-        return 0;
+        int chosen = 0;
+        int chosenV = 0;
+        boolean tie = false;
+        for (int k = 1; k <= max; k++) {
+            if (tally[k] < 1 || tally[k] < chosenV) continue;
+            if (!overlapRowsMatch(upper, upperH, lower, w, k, step)) continue;
+            if (tally[k] == chosenV) {
+                tie = true;
+                continue;
+            }
+            chosen = k;
+            chosenV = tally[k];
+            tie = false;
+        }
+        if (tie || chosenV < 1) return 0;
+        return chosen;
+    }
+
+    /** 模様のある行だけが、自分に対応する k へ票を入れる。余白の行は入れない。 */
+    private static void voteOverlap(int[] upper, int upperH, int[] lower, int w, int max, int step,
+                                   int[] tally, int from, int to, int stride) {
+        int rowStride = Math.max(1, stride);
+        for (int i = from; i < to; i += rowStride) {
+            if (rowContrast(lower, w, i, 0, w, step) < 12) continue;
+            int bestY = -1;
+            double best = 1e9;
+            double second = 1e9;
+            int y0 = Math.max(0, upperH - max);
+            for (int y = y0; y < upperH; y++) {
+                double mad = rowMadAt(lower, i, upper, y, w, 0, w, step);
+                if (mad < best) {
+                    second = best;
+                    best = mad;
+                    bestY = y;
+                } else if (mad < second) {
+                    second = mad;
+                }
+            }
+            if (bestY < 0 || best > 8 || second <= best + 4) continue;
+            int k = upperH - bestY + i;
+            if (k >= 1 && k <= max) tally[k]++;
+        }
     }
 
     /** この k に対応する行が、端から端まで合うか。他の k の結果では止めない。 */
