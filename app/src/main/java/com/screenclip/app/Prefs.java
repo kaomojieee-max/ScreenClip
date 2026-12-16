@@ -11,8 +11,18 @@ final class Prefs {
     static final String KEY_RETURN_BACK = "return_back";
     static final String KEY_BTN_X = "btn_x";
     static final String KEY_BTN_Y = "btn_y";
+    static final String KEY_BTN_COLOR = "btn_color";
+    static final String KEY_BTN_SIZE = "btn_size";
+    static final String KEY_BTN_ALPHA = "btn_alpha";
+    static final String KEY_BTN_SHAPE = "btn_shape";
+    static final String KEY_BTN_ICON = "btn_icon";
 
     private static final String NAME = "screenclip";
+
+    static boolean isAppearanceKey(String key) {
+        return KEY_BTN_COLOR.equals(key) || KEY_BTN_SIZE.equals(key) || KEY_BTN_ALPHA.equals(key)
+                || KEY_BTN_SHAPE.equals(key) || KEY_BTN_ICON.equals(key);
+    }
 
     static SharedPreferences get(Context c) {
         return c.getSharedPreferences(NAME, Context.MODE_PRIVATE);

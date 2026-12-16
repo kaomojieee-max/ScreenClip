@@ -6,21 +6,32 @@ import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** 開始・終了と、送信先チャットURLの設定だけを行う画面。 */
+/** 開始・終了、送信先チャット、ボタンの見た目。 */
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private TextView status;
     private EditText urlInput;
+    private ImageView preview;
+    private final View[] swatches = new View[ButtonAppearance.COLORS.length];
+    private final Button[] shapeButtons = new Button[ButtonAppearance.SHAPE_COUNT];
+    private final Button[] iconButtons = new Button[ButtonAppearance.ICON_COUNT];
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,6 +73,17 @@ public class MainActivity extends Activity {
                 prefs.edit().putBoolean(Prefs.KEY_AUTO_SEND, checked).apply());
         returnBack.setOnCheckedChangeListener((b, checked) ->
                 prefs.edit().putBoolean(Prefs.KEY_RETURN_BACK, checked).apply());
+
+        preview = findViewById(R.id.preview_button);
+        buildColorRow();
+        buildChoiceRow(R.id.shape_row, shapeButtons, ButtonAppearance.SHAPE_LABELS, Prefs.KEY_BTN_SHAPE);
+        buildChoiceRow(R.id.icon_row, iconButtons, ButtonAppearance.ICON_LABELS, Prefs.KEY_BTN_ICON);
+        setupSeek(R.id.size_seek, ButtonAppearance.SIZE_MIN_DP, ButtonAppearance.SIZE_MAX_DP,
+                ButtonAppearance.sizeDp(prefs), Prefs.KEY_BTN_SIZE);
+        setupSeek(R.id.alpha_seek, ButtonAppearance.ALPHA_MIN, ButtonAppearance.ALPHA_MAX,
+                ButtonAppearance.alphaPercent(prefs), Prefs.KEY_BTN_ALPHA);
+        refreshPreview();
+        refreshChoices();
     }
 
     @Override
@@ -131,5 +153,112 @@ public class MainActivity extends Activity {
             text += getString(R.string.status_bad_url);
         }
         status.setText(text);
+    }
+
+    private void buildColorRow() {
+        LinearLayout row = findViewById(R.id.color_row);
+        int pad = dp(6);
+        int size = dp(36);
+        for (int i = 0; i < ButtonAppearance.COLORS.length; i++) {
+            View dot = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
+            lp.setMargins(pad, pad, pad, pad);
+            dot.setLayoutParams(lp);
+            dot.setContentDescription(getString(R.string.color_desc, i + 1));
+            final int index = i;
+            dot.setOnClickListener(v -> {
+                prefs.edit().putInt(Prefs.KEY_BTN_COLOR, index).apply();
+                refreshPreview();
+                refreshChoices();
+            });
+            swatches[i] = dot;
+            row.addView(dot);
+        }
+    }
+
+    private void buildChoiceRow(int rowId, Button[] out, int[] labels, String prefKey) {
+        LinearLayout row = findViewById(rowId);
+        for (int i = 0; i < labels.length; i++) {
+            Button b = new Button(this);
+            b.setText(labels[i]);
+            b.setAllCaps(false);
+            b.setTextSize(13);
+            b.setMinHeight(dp(48));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            b.setLayoutParams(lp);
+            final int index = i;
+            b.setOnClickListener(v -> {
+                prefs.edit().putInt(prefKey, index).apply();
+                refreshPreview();
+                refreshChoices();
+            });
+            out[i] = b;
+            row.addView(b);
+        }
+    }
+
+    private void setupSeek(int id, int min, int max, int current, String prefKey) {
+        SeekBar bar = findViewById(id);
+        bar.setMin(min);
+        bar.setMax(max);
+        bar.setProgress(current);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefs.edit().putInt(prefKey, progress).apply();
+                refreshPreview();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+    }
+
+    private void refreshPreview() {
+        if (preview == null) return;
+        ViewGroup.LayoutParams lp = preview.getLayoutParams();
+        lp.width = ButtonAppearance.widthPx(this, prefs);
+        lp.height = ButtonAppearance.heightPx(this, prefs);
+        preview.setLayoutParams(lp);
+        ButtonAppearance.apply(preview, this, prefs, false);
+    }
+
+    private void refreshChoices() {
+        int color = ButtonAppearance.colorIndex(prefs);
+        int size = dp(36);
+        for (int i = 0; i < swatches.length; i++) {
+            GradientDrawable d = new GradientDrawable();
+            d.setShape(GradientDrawable.OVAL);
+            d.setColor(ButtonAppearance.COLORS[i]);
+            d.setStroke(dp(i == color ? 3 : 1), i == color ? 0xFFFFFFFF : 0x66000000);
+            swatches[i].setBackground(d);
+            ViewGroup.LayoutParams lp = swatches[i].getLayoutParams();
+            int s = i == color ? size + dp(6) : size;
+            lp.width = s;
+            lp.height = s;
+            swatches[i].setLayoutParams(lp);
+        }
+        paintChoices(shapeButtons, ButtonAppearance.shape(prefs));
+        paintChoices(iconButtons, ButtonAppearance.icon(prefs));
+    }
+
+    private void paintChoices(Button[] buttons, int selected) {
+        for (int i = 0; i < buttons.length; i++) {
+            boolean on = i == selected;
+            buttons[i].setBackgroundColor(on ? 0xFF1E2A38 : 0xFFE4E7EC);
+            buttons[i].setTextColor(on ? 0xFFFFFFFF : 0xFF1A1A1A);
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 }
