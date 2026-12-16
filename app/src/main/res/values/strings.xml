@@ -56,6 +56,7 @@
     <string name="toast_range_tap_start">画面の上で、範囲の開始位置をタップしてください</string>
     <string name="toast_range_tap_end">終了位置をタップしてください</string>
     <string name="toast_range_scroll_free">指でいつも通りスクロールしてください。終わったら、そのページの終了位置をタップします。開始に指定したページは、スクロールしても画像の先頭のままです</string>
+    <string name="toast_range_touch_retry">終了位置を受け取れません。ユーザー補助を一度オフにして、もう一度オンにしてください</string>
     <string name="toast_range_arm_end">終了位置をタップしてください</string>
     <string name="toast_range_scroll_button">指でスクロールしてください。終わったらボタンを1回タップし、終了位置をタップします</string>
     <string name="toast_range_no_anchor">開始のページを保存できなかったので、画像は作っていません。開始位置をもう一度タップしてください</string>
