@@ -170,8 +170,10 @@ public class ClipService extends AccessibilityService
     private int endTapOff = -1;
     private int startBlock = -1;
     private int endBlock = -1;
-    /** 直前に対応した区間。見えている子が途中からでも、ここから続ける。 */
-    private int alignHint = -1;
+    /** 直前に見えていた塊の位置と区間。文言が無くても、ずれで同じ区間に対応する。 */
+    private int[] lastTops = new int[0];
+    private int[] lastBots = new int[0];
+    private int[] lastSlots = new int[0];
     private int[] contentTops = new int[0];
     private int[] contentBottoms = new int[0];
     private int contentPlanPage = -1;
@@ -1126,10 +1128,13 @@ public class ClipService extends AccessibilityService
         contentPlanPage = mark.kind == SectionGrid.PAGE ? mark.current : -1;
         plannedHeights = new int[0];
         planKeys = blocks.keys == null ? new String[0] : blocks.keys.clone();
+        lastTops = contentTops.clone();
+        lastBots = contentBottoms.clone();
+        lastSlots = new int[planKeys.length];
+        for (int i = 0; i < lastSlots.length; i++) lastSlots[i] = i;
         startBlock = -1;
         startKey = null;
         endKey = null;
-        alignHint = -1;
         sectionPlanMin = mark.min;
         sectionPlanMax = mark.max;
         if (SectionGrid.indexed(mark.kind) && mark.max > mark.min) {
@@ -2458,7 +2463,7 @@ public class ClipService extends AccessibilityService
         android.graphics.Rect bounds = screenBounds();
         ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
         int n = Math.min(map.tops.length, Math.min(map.bottoms.length, map.keys.length));
-        int[] slots = alignBlocks(map.keys, n);
+        int[] slots = alignBlocks(map.keys, map.tops, map.bottoms, n);
         int fh = frame.getHeight();
         int screen = Math.max(1, rangeScreenH);
         int lo = Math.min(startBlock, endBlock);
@@ -2604,7 +2609,7 @@ public class ClipService extends AccessibilityService
             return;
         }
         int n = Math.min(map.tops.length, Math.min(map.bottoms.length, map.keys.length));
-        int[] slots = alignBlocks(map.keys, n);
+        int[] slots = alignBlocks(map.keys, map.tops, map.bottoms, n);
         int slot = slots[index];
         int off = y - map.tops[index];
         if (start) {
@@ -2622,10 +2627,10 @@ public class ClipService extends AccessibilityService
      * 今の並びを、すでにある区間へ順に対応させる。
      * 同じ文言は最初の一つにまとめない。選択前に無かった塊は、その位置へ足す。
      */
-    private int[] alignBlocks(String[] keys, int n) {
+    private int[] alignBlocks(String[] keys, int[] tops, int[] bots, int n) {
         int[] slots = new int[Math.max(0, n)];
         int origin = findOrigin(keys, n);
-        if (origin < 0 && alignHint >= 0) origin = alignHint;
+        if (origin < 0) origin = findOriginByPlace(tops, bots, n);
         for (int i = 0; i < n; i++) {
             String key = i < keys.length ? keys[i] : null;
             int planAt = origin < 0 ? planKeys.length : origin + i;
@@ -2637,8 +2642,57 @@ public class ClipService extends AccessibilityService
                 origin = slots[i] - i;
             }
         }
-        if (n > 0) alignHint = slots[n - 1];
+        rememberPlace(tops, bots, slots, n);
         return slots;
+    }
+
+    /**
+     * 文言が無いとき、前の画面との位置のずれで、今の先頭がどの区間かを決める。
+     * 前回の最後の区間を、今回の先頭にはしない。
+     */
+    private int findOriginByPlace(int[] tops, int[] bots, int n) {
+        if (lastSlots.length == 0 || n == 0 || tops == null || bots == null) return -1;
+        int bestScore = 0;
+        int bestOrigin = -1;
+        int limit = Math.min(n, Math.min(tops.length, bots.length));
+        for (int i = 0; i < limit; i++) {
+            for (int j = 0; j < lastSlots.length; j++) {
+                if (!heightClose(bots[i] - tops[i], lastBots[j] - lastTops[j])) continue;
+                int shift = tops[i] - lastTops[j];
+                int score = 0;
+                int origin = Integer.MIN_VALUE;
+                boolean consistent = true;
+                for (int a = 0; a < limit; a++) {
+                    for (int b = 0; b < lastSlots.length; b++) {
+                        if (!heightClose(bots[a] - tops[a], lastBots[b] - lastTops[b])) continue;
+                        if (Math.abs((tops[a] - lastTops[b]) - shift) > 48) continue;
+                        score++;
+                        int implied = lastSlots[b] - a;
+                        if (origin == Integer.MIN_VALUE) origin = implied;
+                        else if (origin != implied) consistent = false;
+                    }
+                }
+                if (consistent && origin != Integer.MIN_VALUE && score > bestScore) {
+                    bestScore = score;
+                    bestOrigin = origin;
+                }
+            }
+        }
+        return bestScore > 0 ? bestOrigin : -1;
+    }
+
+    private void rememberPlace(int[] tops, int[] bots, int[] slots, int n) {
+        int limit = Math.min(n, Math.min(tops.length, Math.min(bots.length, slots.length)));
+        lastTops = new int[limit];
+        lastBots = new int[limit];
+        lastSlots = new int[limit];
+        System.arraycopy(tops, 0, lastTops, 0, limit);
+        System.arraycopy(bots, 0, lastBots, 0, limit);
+        System.arraycopy(slots, 0, lastSlots, 0, limit);
+    }
+
+    private static boolean heightClose(int left, int right) {
+        return Math.abs(left - right) <= 24;
     }
 
     /** 文言のある塊が、文書のどの位置から並んでいるか。見えている先頭は文書の先頭ではない。 */
