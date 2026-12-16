@@ -192,6 +192,14 @@ public class ClipService extends AccessibilityService
     private int holeSlot = -1;
     /** 戻って探すとき、前の画面の直前に挟む位置。 */
     private int gapAnchor = -1;
+    /** 今のページから戻す距離。画面が止まっているあいだだけ伸ばす。 */
+    private int probeSpan;
+    /** この距離の前は、まだ同じページだった。 */
+    private boolean probeStayed;
+    /** 戻しているページ。 */
+    private Bitmap probeBmp;
+    /** 一度の移動で越えた画面。隣と確かめるまで残す。 */
+    private Bitmap pendingJump;
     /** 重ならない画面を残したまま、飛ばした画面を戻って探している。 */
     private boolean fillingGap;
     /** 開始まで、区間を飛ばさず戻れた。 */
@@ -2542,6 +2550,11 @@ public class ClipService extends AccessibilityService
         }
         gapPrevBmp = sectionPrev == null ? null : sectionPrev.copy(Bitmap.Config.ARGB_8888, false);
         apartBmp = earlier;
+        if (probeBmp != null && probeBmp != earlier && probeBmp != sectionPrev
+                && probeBmp != sectionStartBmp && probeBmp != sectionEndBmp && !probeBmp.isRecycled()) {
+            probeBmp.recycle();
+        }
+        probeBmp = earlier.copy(Bitmap.Config.ARGB_8888, false);
         openGapAfter = true;
         forcedAt = frontierAt();
         filePlannedBlocks(earlier);
@@ -2549,66 +2562,130 @@ public class ClipService extends AccessibilityService
         apartTops = lastTops.clone();
         apartBots = lastBots.clone();
         fillingGap = true;
-        int back = Math.max(dp(32), gestureSpan / 2);
-        scrollBy(!openDown, back, () -> acceptOpen(token));
+        probeStayed = false;
+        probeSpan = dp(24);
+        scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
     }
 
-    /** 戻る途中。前の画面に着いたら、残してある画面を次の区間にして先へ進む。 */
+    /**
+     * 今のページから少しずつ戻す。
+     * 画面が止まっていた次に見えたページだけを、隣の区間にする。
+     * 一度で直前の画面まで着いたときは、あいだが空だったとしない。
+     */
     private void followGap(Bitmap earlier, int token) {
-        if (gapPrevBmp != null && framesLink(gapPrevBmp, earlier)) {
-            Bitmap next = apartBmp;
-            apartBmp = null;
-            fillingGap = false;
-            gapAnchor = -1;
-            if (gapPrevBmp != null && gapPrevBmp != sectionPrev && gapPrevBmp != sectionStartBmp
-                    && gapPrevBmp != sectionEndBmp && !gapPrevBmp.isRecycled()) {
-                gapPrevBmp.recycle();
-            }
-            gapPrevBmp = null;
-            earlier.recycle();
-            stepFailures = 0;
-            if (apartSlots.length > 0) {
-                lastSlots = apartSlots.clone();
-                lastTops = apartTops.clone();
-                lastBots = apartBots.clone();
-            }
-            if (next != null && onStartScreen(next)) {
-                holdPrev(next);
-                chainClosed = true;
-                closeHole();
-                noteJoined();
-                if (!blockRangeFilled()) abandonSection(token);
-                else deliverBlockRange(token);
-                return;
-            }
-            if (next != null) holdPrev(next);
-            stepOpen(token);
-            return;
-        }
-        if (apartBmp != null && framesLink(apartBmp, earlier)) {
-            earlier.recycle();
-            int back = Math.min(Math.max(1, rangeScreenH) * 70 / 100, Math.max(dp(48), gestureSpan));
-            scrollBy(!openDown, back, () -> acceptOpen(token));
-            return;
-        }
         if (sectionSteps >= stepBudget) {
             earlier.recycle();
             abandonSection(token);
             return;
         }
         sectionSteps++;
-        if (gapAnchor >= 0) {
-            forcedAt = gapAnchor;
-            captureMoved = false;
-            filePlannedBlocks(earlier);
+        boolean onProbe = probeBmp != null && !pictureMoved(probeBmp, earlier);
+        boolean atPrev = gapPrevBmp != null && framesLink(gapPrevBmp, earlier);
+        if (onProbe) {
+            probeStayed = true;
+            earlier.recycle();
+            int cap = Math.max(1, rangeScreenH) * 40 / 100;
+            probeSpan = Math.min(cap, probeSpan + dp(12));
+            scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
+            return;
         }
-        earlier.recycle();
-        scrollBy(!openDown, Math.max(dp(32), gestureSpan / 2), () -> acceptOpen(token));
+        if (atPrev || onStartScreen(earlier)) {
+            if (!probeStayed || pendingJump != null) {
+                if (!atPrev) holdJump(earlier);
+                else earlier.recycle();
+                probeSpan = Math.max(dp(16), probeSpan / 2);
+                scrollBy(openDown, probeSpan, () -> acceptOpen(token));
+                return;
+            }
+            earlier.recycle();
+            finishProbe(token);
+            return;
+        }
+        if (!probeStayed) {
+            holdJump(earlier);
+            probeSpan = Math.max(dp(16), probeSpan / 2);
+            scrollBy(openDown, probeSpan, () -> acceptOpen(token));
+            return;
+        }
+        if (pendingJump != null && framesLink(pendingJump, earlier)) {
+            if (pendingJump != earlier && pendingJump != sectionPrev && pendingJump != sectionStartBmp
+                    && pendingJump != sectionEndBmp && !pendingJump.isRecycled()) {
+                pendingJump.recycle();
+            }
+            pendingJump = null;
+        }
+        fileGapPage(earlier);
+        if (probeBmp != null && probeBmp != apartBmp && probeBmp != sectionPrev
+                && probeBmp != sectionStartBmp && probeBmp != sectionEndBmp && !probeBmp.isRecycled()) {
+            probeBmp.recycle();
+        }
+        probeBmp = earlier;
+        probeStayed = false;
+        probeSpan = dp(24);
+        scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
+    }
+
+    /** 確かめずに越えた画面は、捨てずに持っておく。隣とはまだ決めない。 */
+    private void holdJump(Bitmap frame) {
+        if (pendingJump != null && pendingJump != frame && pendingJump != sectionPrev
+                && pendingJump != sectionStartBmp && pendingJump != sectionEndBmp && !pendingJump.isRecycled()) {
+            pendingJump.recycle();
+        }
+        pendingJump = frame;
+    }
+
+    private void fileGapPage(Bitmap frame) {
+        if (gapAnchor < 0 || onStartScreen(frame)) return;
+        forcedAt = gapAnchor;
+        captureMoved = false;
+        filePlannedBlocks(frame);
+    }
+
+    /** 隣だと確かめられたので、残してある画面から開始の方へ進む。 */
+    private void finishProbe(int token) {
+        fillingGap = false;
+        gapAnchor = -1;
+        probeStayed = false;
+        if (gapPrevBmp != null && gapPrevBmp != sectionPrev && gapPrevBmp != sectionStartBmp
+                && gapPrevBmp != sectionEndBmp && !gapPrevBmp.isRecycled()) {
+            gapPrevBmp.recycle();
+        }
+        gapPrevBmp = null;
+        Bitmap next = apartBmp;
+        apartBmp = null;
+        stepFailures = 0;
+        if (apartSlots.length > 0) {
+            lastSlots = apartSlots.clone();
+            lastTops = apartTops.clone();
+            lastBots = apartBots.clone();
+        }
+        if (next != null && onStartScreen(next)) {
+            holdPrev(next);
+            chainClosed = true;
+            noteJoined();
+            if (!blockRangeFilled()) abandonSection(token);
+            else deliverBlockRange(token);
+            return;
+        }
+        if (next != null) holdPrev(next);
+        if (probeBmp != null && probeBmp != sectionPrev && probeBmp != next
+                && probeBmp != sectionStartBmp && probeBmp != sectionEndBmp && !probeBmp.isRecycled()) {
+            probeBmp.recycle();
+        }
+        probeBmp = null;
+        stepOpen(token);
     }
 
     private void finishAtStart(Bitmap earlier, int token) {
+        if (pendingJump != null) {
+            earlier.recycle();
+            probeStayed = false;
+            probeSpan = dp(24);
+            fillingGap = true;
+            scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
+            return;
+        }
         chainClosed = true;
-        closeHole();
         noteJoined();
         if (!blockRangeFilled()) {
             earlier.recycle();
@@ -2636,6 +2713,11 @@ public class ClipService extends AccessibilityService
             gapPrevBmp.recycle();
         }
         gapPrevBmp = null;
+        if (pendingJump != null && pendingJump != sectionPrev && pendingJump != sectionStartBmp
+                && pendingJump != sectionEndBmp && !pendingJump.isRecycled()) {
+            pendingJump.recycle();
+        }
+        pendingJump = null;
         fillingGap = false;
         gapAnchor = -1;
     }
@@ -2818,7 +2900,7 @@ public class ClipService extends AccessibilityService
     }
 
     private boolean blockRangeFilled() {
-        if (holeSlot >= 0 || !rangeJoined) return false;
+        if (!rangeJoined) return false;
         if (blockShots == null || startBlock < 0 || endBlock < 0) return false;
         int lo = Math.min(startBlock, endBlock);
         int hi = Math.max(startBlock, endBlock);
@@ -3673,19 +3755,13 @@ public class ClipService extends AccessibilityService
         if (pendingIndex < 0 || pendingIndex >= slots.length || slots[pendingIndex] < 0) return;
         endBlock = slots[pendingIndex];
         endKey = endBlock < planKeys.length ? planKeys[endBlock] : null;
-        if (sectionStartBmp != null && sectionEndBmp != null
-                && pictureMoved(sectionStartBmp, sectionEndBmp)) {
-            int low = slots[0];
-            for (int slot : slots) if (slot >= 0 && slot < low) low = slot;
-            holeSlot = insertSection(low, null);
-        }
     }
 
-    /** 開始と終了が重なるか、戻る途中の区間が抜けずに開始へ着いたか。 */
+    /** 開始と終了の画像が重なるか、1ページずつ戻って開始へ着いたか。空きを消したことは使わない。 */
     private void noteJoined() {
         boolean meet = sectionStartBmp != null && sectionEndBmp != null
                 && !pictureMoved(sectionStartBmp, sectionEndBmp);
-        rangeJoined = meet || (chainClosed && holeSlot < 0);
+        rangeJoined = meet || chainClosed;
     }
 
     /**
@@ -3754,9 +3830,18 @@ public class ClipService extends AccessibilityService
         StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, sectionPrev, band[0], band[1]);
         if (rel != null && (rel.unchanged || (rel.confident && rel.dy >= 0 && rel.dy < 8))) {
             if (blockShots != null) {
-                if (holeSlot >= 0 && !chainClosed) return;
+                boolean meet = sectionEndBmp != null && !pictureMoved(sectionStartBmp, sectionEndBmp);
+                if (!(chainClosed || meet)) {
+                    probeSpan = Math.max(dp(24), probeSpan);
+                    probeStayed = false;
+                    fillingGap = true;
+                    if (gapPrevBmp == null && sectionPrev != null) {
+                        gapPrevBmp = sectionPrev.copy(Bitmap.Config.ARGB_8888, false);
+                    }
+                    scrollBy(!openDown, probeSpan, () -> acceptOpen(token));
+                    return;
+                }
                 chainClosed = true;
-                closeHole();
                 noteJoined();
                 filePlannedBlocks(sectionPrev);
                 if (!blockRangeFilled()) {
