@@ -67,11 +67,9 @@ final class ContentSections {
                 int current = Math.round(info.getCurrent());
                 int min = Math.round(info.getMin());
                 int max = Math.round(info.getMax());
-                if (span > screenH * 0.5f) {
-                    mark = new Mark(SectionGrid.PIXEL, current, min, max);
-                } else if (span >= 1.5f && span <= 500f) {
-                    mark = new Mark(SectionGrid.PAGE, current, min, max);
-                }
+                boolean collection = scroll.getCollectionInfo() != null;
+                int kind = SectionGrid.kindFor(info.getType(), span, screenH, collection);
+                if (kind != SectionGrid.NONE) mark = new Mark(kind, current, min, max);
             }
             if (scroll != root) scroll.recycle();
         }
@@ -115,12 +113,9 @@ final class ContentSections {
         AccessibilityNodeInfo.RangeInfo info = node.getRangeInfo();
         if (info == null) return 0;
         float span = info.getMax() - info.getMin();
-        if (span > screenH * 0.5f) {
-            int cell = Math.max(1, screenH * 7 / 10);
-            return (int) Math.ceil(span / cell);
-        }
-        if (span >= 1.5f && span <= 500f) return Math.round(span);
-        return 0;
+        boolean collection = node.getCollectionInfo() != null;
+        int kind = SectionGrid.kindFor(info.getType(), span, screenH, collection);
+        return SectionGrid.sectionCount(kind, Math.round(info.getMin()), Math.round(info.getMax()), screenH);
     }
 
     private static int[][] collectBlocks(AccessibilityNodeInfo scroll, int screenW, int screenH) {

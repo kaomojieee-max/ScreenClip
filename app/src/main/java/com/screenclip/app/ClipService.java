@@ -131,6 +131,11 @@ public class ClipService extends AccessibilityService
     private int scrollKind = SectionGrid.NONE;
     private int startKind = SectionGrid.NONE;
     private int endKind = SectionGrid.NONE;
+    private int sectionPlanKind = SectionGrid.NONE;
+    private int sectionPlanMin;
+    private int sectionPlanMax;
+    private int pageTarget;
+    private int pageStep;
     private int scrollAtStart = -1;
     private int scrollAtEnd = -1;
     private int coveredFrom;
@@ -925,6 +930,7 @@ public class ClipService extends AccessibilityService
         scrollKind = SectionGrid.NONE;
         startKind = SectionGrid.NONE;
         endKind = SectionGrid.NONE;
+        sectionPlanKind = SectionGrid.NONE;
         wantEndShot = false;
         wantScrollFrame = false;
         rangeShotBusy = false;
@@ -1015,12 +1021,17 @@ public class ClipService extends AccessibilityService
         toast(sectionReadyMessage());
     }
 
-    /** 選択の前に、見えている内容とスクロール範囲を一度だけ読む。ページは動かさない。 */
+    /**
+     * 選択の前に、ページを動かさず区間を覚える。
+     * ページ番号か、画素のスクロール範囲だけを区間にする。パーセントや項目番号は使わない。
+     */
     private String sectionReadyMessage() {
-        ContentSections.Map map = ContentSections.read(getRootInActiveWindow(),
-                screenBounds().width(), rangeScreenH);
-        if (map.scrollPages > 1) return getString(R.string.toast_range_pages, map.scrollPages);
-        if (map.blocks > 1) return getString(R.string.toast_range_blocks, map.blocks);
+        ContentSections.Mark mark = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
+        sectionPlanKind = mark.kind;
+        sectionPlanMin = mark.min;
+        sectionPlanMax = mark.max;
+        int count = SectionGrid.sectionCount(mark.kind, mark.min, mark.max, rangeScreenH);
+        if (count > 1) return getString(R.string.toast_range_pages, count);
         return getString(R.string.toast_range_tap_start);
     }
 
@@ -1695,8 +1706,8 @@ public class ClipService extends AccessibilityService
     }
 
     /**
-     * 区間の理解は画面の高さだけなので、選ぶ前には待たせない。
-     * 開始と終了が決まってから、アプリが1区間ずつ止まって撮る。速い指のスクロールではつながない。
+     * 選択の前に覚えた区間を、開始タップから終了タップまで1枚にする。
+     * ページ番号は画素の行にしない。速い指のスクロールではつながない。
      */
     private void beginSectionPrint() {
         if (stitching) return;
@@ -1746,12 +1757,17 @@ public class ClipService extends AccessibilityService
         }
     }
 
-    /** 位置が同じ、または終了画面が開始画面と同じときだけ、同じ画面として切る。 */
+    /** 開始と終了で読んだ種別で判定する。ページ番号が違うなら同じ画面にしない。 */
     private boolean sameView(Bitmap end) {
         if (ruledRange()) {
-            if (scrollKind == SectionGrid.PAGE) return scrollAtStart == scrollAtEnd;
-            return Math.abs(scrollAtEnd - scrollAtStart) <= 8;
+            if (!SectionGrid.samePlace(startKind, scrollAtStart, scrollAtEnd)) return false;
+            if (startKind == SectionGrid.PAGE) return picturesMatch(end);
+            return true;
         }
+        return picturesMatch(end);
+    }
+
+    private boolean picturesMatch(Bitmap end) {
         if (sectionStartBmp == null || end == null) return false;
         int[] band = buttonBand(sectionStartBmp);
         StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, end, band[0], band[1]);
@@ -1764,13 +1780,19 @@ public class ClipService extends AccessibilityService
     }
 
     /**
-     * 開始と終了のスクロール位置を区間の座標にして、そのあいだだけを足す。
-     * 終了が開始ページの中なら、その位置で切って終わる。
+     * 選択前に覚えた区間で、開始から終了までを足す。
+     * ページ番号のときは番号を追い、画素のときだけ行の位置を使う。
      * @return この方法で撮影を始めたとき true
      */
     private boolean beginRuled(int token) {
         if (sectionStartBmp == null || sectionEndBmp == null) return false;
-        scrollKind = startKind;
+        if (startKind == SectionGrid.PAGE
+                && (sectionPlanKind == SectionGrid.PAGE || sectionPlanKind == SectionGrid.NONE)) {
+            return beginPages(token);
+        }
+        if (startKind != SectionGrid.PIXEL) return false;
+        if (sectionPlanKind != SectionGrid.NONE && sectionPlanKind != SectionGrid.PIXEL) return false;
+        scrollKind = SectionGrid.PIXEL;
         int h = Math.max(1, rangeScreenH);
         pageBottomStart = SectionGrid.bottom(scrollKind, scrollAtStart, h);
         docStart = SectionGrid.point(scrollKind, scrollAtStart, rangeStartY, h);
@@ -1806,7 +1828,116 @@ public class ClipService extends AccessibilityService
         return true;
     }
 
-    /** 終了側から、開始ページの下端まで1区間ずつ戻る。位置の差だけを足す。 */
+    /** 覚えてあるページ番号を、終了から開始まで1ページずつ足す。番号は画素にしない。 */
+    private boolean beginPages(int token) {
+        int[] pages = SectionGrid.pagesBetween(scrollAtStart, scrollAtEnd);
+        if (pages.length <= 1) {
+            if (picturesMatch(sectionEndBmp)) {
+                deliverSectionImage(token, true);
+                return true;
+            }
+            return false;
+        }
+        scrollKind = SectionGrid.PAGE;
+        int endY = frameEndY(sectionEndBmp.getHeight());
+        sectionStrips.add(SectionPages.crop(sectionEndBmp, 0, Math.max(1, endY)));
+        pageStep = scrollAtEnd >= scrollAtStart ? -1 : 1;
+        pageTarget = pages[pages.length - 2];
+        stepBudget = pages.length * 3 + 12;
+        stepFailures = 0;
+        sectionSteps = 0;
+        gestureSpan = Math.max(dp(80), Math.max(1, rangeScreenH) * 65 / 100);
+        if (pageTarget == scrollAtStart) {
+            deliverSectionImage(token, false);
+            return true;
+        }
+        stepPage(token);
+        return true;
+    }
+
+    private void stepPage(int token) {
+        if (token != sectionToken || !rangeMode) return;
+        if (pageTarget == scrollAtStart) {
+            deliverSectionImage(token, false);
+            return;
+        }
+        if (sectionSteps >= stepBudget) {
+            abandonSection(token);
+            return;
+        }
+        sectionSteps++;
+        boolean backward = pageStep < 0;
+        if (stepFailures % 2 == 0 && ContentSections.scrollOne(getRootInActiveWindow(), !backward)) {
+            main.postDelayed(() -> acceptPage(token), 380);
+            return;
+        }
+        scrollBy(!backward, gestureSpan, () -> acceptPage(token));
+    }
+
+    private void acceptPage(int token) {
+        if (token != sectionToken || !rangeMode) return;
+        ContentSections.Mark now = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
+        Bitmap frame = ProjectionService.copyHeld();
+        if (now.kind != SectionGrid.PAGE || frame == null) {
+            if (frame != null) frame.recycle();
+            missPage(token);
+            return;
+        }
+        int index = now.current;
+        if (!rememberedPage(index)) {
+            frame.recycle();
+            missPage(token);
+            return;
+        }
+        if (index == pageTarget) {
+            if (index == scrollAtStart) {
+                frame.recycle();
+                deliverSectionImage(token, false);
+                return;
+            }
+            sectionStrips.add(0, frame);
+            pageTarget += pageStep;
+            stepFailures = 0;
+            gestureSpan = Math.max(dp(80), Math.max(1, rangeScreenH) * 65 / 100);
+            if (pageTarget == scrollAtStart) {
+                deliverSectionImage(token, false);
+                return;
+            }
+            stepPage(token);
+            return;
+        }
+        frame.recycle();
+        boolean skipped = pageStep < 0 ? index < pageTarget : index > pageTarget;
+        if (skipped) {
+            stepFailures++;
+            if (stepFailures >= 8) {
+                abandonSection(token);
+                return;
+            }
+            scrollBy(pageStep < 0, Math.max(dp(48), Math.max(1, rangeScreenH) / 3), () -> acceptPage(token));
+            return;
+        }
+        missPage(token);
+    }
+
+    private void missPage(int token) {
+        stepFailures++;
+        if (stepFailures >= 8) {
+            abandonSection(token);
+            return;
+        }
+        int h = Math.max(1, rangeScreenH);
+        gestureSpan = Math.min(h * 70 / 100, Math.max(dp(48), gestureSpan + h / 5));
+        stepPage(token);
+    }
+
+    /** 選択前に覚えたページ番号の範囲だけを区間として認める。 */
+    private boolean rememberedPage(int index) {
+        if (sectionPlanKind != SectionGrid.PAGE) return true;
+        return index >= sectionPlanMin && index <= sectionPlanMax;
+    }
+
+    /** 画素の位置だけを見て、終了から開始画面の下端まで戻る。 */
     private void stepTowardStart(int token) {
         if (token != sectionToken || !rangeMode) return;
         if (coveredFrom <= pageBottomStart) {
@@ -1818,11 +1949,6 @@ public class ClipService extends AccessibilityService
             return;
         }
         sectionSteps++;
-        boolean pageStep = scrollKind == SectionGrid.PAGE && stepFailures % 2 == 0;
-        if (pageStep && ContentSections.scrollOne(getRootInActiveWindow(), false)) {
-            main.postDelayed(() -> acceptUp(token), 380);
-            return;
-        }
         scrollBy(false, gestureSpan, () -> acceptUp(token));
     }
 

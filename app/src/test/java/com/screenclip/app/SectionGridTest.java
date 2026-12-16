@@ -2,40 +2,44 @@ package com.screenclip.app;
 
 public class SectionGridTest {
     public static void main(String[] args) {
-        int h = 1000;
-        int docEnd = SectionGrid.point(SectionGrid.PIXEL, 400, 80, h);
-        int startBottom = SectionGrid.bottom(SectionGrid.PIXEL, 0, h);
-        expect(docEnd == 480 && docEnd <= startBottom, "end still on the start page");
-        int cropBottom = docEnd - SectionGrid.top(SectionGrid.PIXEL, 0, h);
-        expect(cropBottom == 480, "crop stops at the end tap, not the bottom of the screen");
+        int h = 2000;
+        expect(SectionGrid.kindFor(SectionGrid.RANGE_PERCENT, 100f, h, false) == SectionGrid.NONE,
+                "percent is not a page and not pixels");
+        expect(SectionGrid.kindFor(SectionGrid.RANGE_INT, 80f, h, true) == SectionGrid.NONE,
+                "list item numbers are not pages");
+        expect(SectionGrid.kindFor(SectionGrid.RANGE_INT, 49f, h, false) == SectionGrid.PAGE,
+                "integer page count");
+        expect(SectionGrid.kindFor(SectionGrid.RANGE_INT, 40000f, h, false) == SectionGrid.PIXEL,
+                "large integer span is pixels");
+        expect(SectionGrid.kindFor(SectionGrid.RANGE_FLOAT, 100f, h, false) == SectionGrid.NONE,
+                "small float is not pixels");
+        expect(!SectionGrid.samePlace(SectionGrid.PAGE, 1, 2), "page 1 and 2 are different");
+        expect(!SectionGrid.samePlace(SectionGrid.PAGE, 1, 8), "a small page gap is not the same screen");
+        expect(SectionGrid.samePlace(SectionGrid.PAGE, 4, 4), "same page number");
+        expect(SectionGrid.samePlace(SectionGrid.PIXEL, 1000, 1004), "a few pixels is the same view");
+        expect(!SectionGrid.samePlace(SectionGrid.PIXEL, 1000, 1500), "a scrolled pixel offset is not the same view");
+        expect(SectionGrid.top(SectionGrid.PAGE, 3, h) < 0, "a page number is not a pixel row");
 
-        int startPage = 1;
-        int endPage = 50;
-        int startY = 100;
-        int endY = 400;
-        int startDoc = SectionGrid.point(SectionGrid.PAGE, startPage, startY, h);
-        int endDoc = SectionGrid.point(SectionGrid.PAGE, endPage, endY, h);
-        int pageBottom = SectionGrid.bottom(SectionGrid.PAGE, startPage, h);
-        int covered = SectionGrid.top(SectionGrid.PAGE, endPage, h);
-        int[] tail = SectionGrid.rows(covered, h, pageBottom, endDoc);
-        expect(tail != null && tail[0] == 0 && tail[1] == endY, "end page stops at the tap");
-        int total = tail[1] - tail[0];
-        for (int page = endPage - 1; page >= startPage + 1; page--) {
-            int newTop = SectionGrid.top(SectionGrid.PAGE, page, h);
-            expect(!SectionGrid.skipped(covered, newTop, h), "page " + page + " reaches the previous one");
-            int[] rows = SectionGrid.rows(newTop, h, Math.max(newTop, pageBottom), covered);
-            expect(rows != null && rows[1] - rows[0] == h, "full middle page " + page);
-            total += rows[1] - rows[0];
-            covered = Math.max(newTop, pageBottom);
-        }
-        total += pageBottom - startDoc;
-        expect(covered == pageBottom, "stopped at the start page");
-        expect(total == endDoc - startDoc, "pages 1 through 50 make one image, height " + total);
-        expect(SectionGrid.skipped(50000, 47000, h), "jumping three pages is a gap");
-        int distance = SectionGrid.top(SectionGrid.PAGE, endPage, h) - pageBottom;
-        expect(SectionGrid.budget(distance, h) > (endPage - startPage), "50 pages fit in the step budget");
-        expect(SectionGrid.budget(0, h) >= SectionGrid.budget(h * 50, h) - 1
-                || SectionGrid.budget(0, h) >= 400, "unknown length still allows about 50 screens");
+        int[] pages = SectionGrid.pagesBetween(1, 50);
+        expect(pages.length == 50 && pages[0] == 1 && pages[49] == 50, "pages 1 through 50");
+        expect(SectionGrid.sectionCount(SectionGrid.PAGE, 1, 50, h) == 50, "plan remembers 50 pages");
+
+        int rawH = 50 * h;
+        int[] fitted = SectionGrid.fitCanvas(640, rawH, SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);
+        expect(fitted[1] != 16000, "50 pages are not cut at 16000");
+        expect(fitted[1] > 16000, "the long image stays tall");
+        expect(fitted[0] <= SectionGrid.MAX_EDGE && fitted[1] <= SectionGrid.MAX_EDGE, "edge limit");
+        expect((long) fitted[0] * fitted[1] <= SectionGrid.MAX_PIXELS, "pixel budget");
+        double rawAspect = 640d / rawH;
+        double fitAspect = fitted[0] / (double) fitted[1];
+        expect(Math.abs(rawAspect - fitAspect) < 0.02, "scaling keeps the whole span");
+
+        int[] small = SectionGrid.fitCanvas(640, 10000, SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);
+        expect(small[0] == 640 && small[1] == 10000, "a short image is not cropped");
+
+        int docEnd = SectionGrid.point(SectionGrid.PIXEL, 400, 80, 1000);
+        expect(docEnd == 480, "pixel end row");
+        expect(SectionGrid.point(SectionGrid.PAGE, 2, 80, 1000) < 0, "page tap is not a document pixel");
         System.out.println("SectionGridTest ok");
     }
 

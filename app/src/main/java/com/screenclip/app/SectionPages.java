@@ -41,23 +41,46 @@ final class SectionPages {
             }
             total += parts[i].getHeight();
         }
-        if (total > 16000) total = 16000;
-        Bitmap out = Bitmap.createBitmap(w, Math.max(1, total), Bitmap.Config.RGB_565);
+        int[] fitted = SectionGrid.fitCanvas(w, Math.max(1, total), SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);
+        int outW = fitted[0];
+        int outH = Math.max(1, fitted[1]);
+        Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565);
         Canvas canvas = new Canvas(out);
-        int y = 0;
+        int drawn = 0;
+        int consumed = 0;
         for (Bitmap piece : headParts) {
-            canvas.drawBitmap(piece, 0, y, null);
-            y += piece.getHeight();
+            if (piece == null) continue;
+            consumed += piece.getHeight();
+            drawn = paintPiece(canvas, piece, total, consumed, drawn, outW, outH);
             if (piece != start) piece.recycle();
         }
         for (Bitmap part : parts) {
-            if (part == null || y >= out.getHeight()) continue;
-            canvas.drawBitmap(part, 0, y, null);
-            y += part.getHeight();
+            if (part == null) continue;
+            consumed += part.getHeight();
+            drawn = paintPiece(canvas, part, total, consumed, drawn, outW, outH);
             boolean borrowed = strips != null && strips.contains(part);
             if (!borrowed) part.recycle();
         }
         return out;
+    }
+
+    /** 帯を縮めて置く。下の帯は捨てない。 */
+    private static int paintPiece(Canvas canvas, Bitmap piece, int total, int consumed,
+                                  int drawn, int outW, int outH) {
+        int next = total <= 0 ? outH : (int) Math.round(consumed * (outH / (float) total));
+        if (next > outH) next = outH;
+        if (next <= drawn) next = Math.min(outH, drawn + 1);
+        int dh = next - drawn;
+        if (dh < 1) return drawn;
+        Bitmap scaled = piece;
+        Bitmap copy = null;
+        if (piece.getWidth() != outW || piece.getHeight() != dh) {
+            copy = Bitmap.createScaledBitmap(piece, Math.max(1, outW), dh, true);
+            scaled = copy;
+        }
+        canvas.drawBitmap(scaled, 0, drawn, null);
+        if (copy != null && copy != piece) copy.recycle();
+        return next;
     }
 
     static StitchMath.Shift shift(Bitmap prev, Bitmap next, int btnTop, int btnBot) {
