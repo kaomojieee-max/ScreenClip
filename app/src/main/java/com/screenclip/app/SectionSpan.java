@@ -24,6 +24,26 @@ final class SectionSpan {
         return new int[]{added[0], tap, 0};
     }
 
+    /**
+     * 開始タップから画面下端までを、把握した範囲の境界で分ける。
+     * 境界のあいだも捨てない。範囲が無ければ1枚。
+     */
+    static int[][] startPieces(int frameH, int startY, int[] tops, int[] bottoms) {
+        int[] whole = startPiece(frameH, startY);
+        if (tops == null || bottoms == null || tops.length == 0) return new int[][]{whole};
+        int[] marks = new int[tops.length + 2];
+        int n = 0;
+        marks[n++] = whole[0];
+        for (int i = 0; i < tops.length && i < bottoms.length; i++) {
+            int edge = bottoms[i];
+            if (edge > marks[n - 1] && edge < whole[1]) marks[n++] = edge;
+        }
+        marks[n++] = whole[1];
+        int[][] pieces = new int[n - 1][];
+        for (int i = 0; i < n - 1; i++) pieces[i] = new int[]{marks[i], marks[i + 1]};
+        return pieces;
+    }
+
     /** 開始タップから、その画面の下端まで。 */
     static int[] startPiece(int frameH, int startY) {
         int y = Math.max(0, Math.min(startY, Math.max(0, frameH - 1)));

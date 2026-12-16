@@ -10,7 +10,8 @@ final class SectionPages {
     private SectionPages() {
     }
 
-    static Bitmap join(Bitmap start, int startY, List<Bitmap> strips, boolean sameScreen, int endY) {
+    static Bitmap join(Bitmap start, int startY, List<Bitmap> strips, boolean sameScreen, int endY,
+                       int[] blockTops, int[] blockBottoms) {
         if (start == null || start.getWidth() <= 0 || start.getHeight() <= 0) return null;
         int w = start.getWidth();
         int h = start.getHeight();
@@ -18,9 +19,14 @@ final class SectionPages {
             int[] rows = SectionSpan.sameScreen(h, startY, endY);
             return crop(start, rows[0], rows[1]);
         }
-        int[] headRows = SectionSpan.startPiece(h, startY);
-        Bitmap head = crop(start, headRows[0], headRows[1]);
-        int total = head.getHeight();
+        int[][] heads = SectionSpan.startPieces(h, startY, blockTops, blockBottoms);
+        Bitmap head = crop(start, heads[0][0], heads[0][1]);
+        int total = 0;
+        Bitmap[] headParts = new Bitmap[heads.length];
+        for (int i = 0; i < heads.length; i++) {
+            headParts[i] = i == 0 ? head : crop(start, heads[i][0], heads[i][1]);
+            total += headParts[i].getHeight();
+        }
         int extras = strips == null ? 0 : strips.size();
         Bitmap[] parts = new Bitmap[extras];
         for (int i = 0; i < extras; i++) {
@@ -39,9 +45,11 @@ final class SectionPages {
         Bitmap out = Bitmap.createBitmap(w, Math.max(1, total), Bitmap.Config.RGB_565);
         Canvas canvas = new Canvas(out);
         int y = 0;
-        canvas.drawBitmap(head, 0, y, null);
-        y += head.getHeight();
-        if (head != start) head.recycle();
+        for (Bitmap piece : headParts) {
+            canvas.drawBitmap(piece, 0, y, null);
+            y += piece.getHeight();
+            if (piece != start) piece.recycle();
+        }
         for (Bitmap part : parts) {
             if (part == null || y >= out.getHeight()) continue;
             canvas.drawBitmap(part, 0, y, null);

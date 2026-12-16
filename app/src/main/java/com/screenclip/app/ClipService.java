@@ -127,6 +127,11 @@ public class ClipService extends AccessibilityService
     private boolean capturingScroll;
     /** 開始タップのページを先頭コマとして保存できた。 */
     private boolean anchorSaved;
+    private boolean userScrolled;
+    private int[] blockTops = new int[0];
+    private int[] blockBottoms = new int[0];
+    private int scrollAtStart = -1;
+    private int scrollAtEnd = -1;
     private Bitmap sectionStartBmp;
     private int[] sectionStartSig;
     private int sectionToken;
@@ -221,6 +226,7 @@ public class ClipService extends AccessibilityService
         int type = event.getEventType();
         if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && naturalScroll && rangeEndY < 0) {
             rangeScrolled = true;
+            userScrolled = true;
         }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence pkg = event.getPackageName();
@@ -906,6 +912,9 @@ public class ClipService extends AccessibilityService
         rangeMode = true;
         stopRequested = false;
         rangeScrolled = false;
+        userScrolled = false;
+        scrollAtStart = -1;
+        scrollAtEnd = -1;
         wantEndShot = false;
         wantScrollFrame = false;
         rangeShotBusy = false;
@@ -1000,9 +1009,11 @@ public class ClipService extends AccessibilityService
     private String sectionReadyMessage() {
         ContentSections.Map map = ContentSections.read(getRootInActiveWindow(),
                 screenBounds().width(), rangeScreenH);
+        blockTops = map.tops;
+        blockBottoms = map.bottoms;
         if (map.scrollPages > 1) return getString(R.string.toast_range_pages, map.scrollPages);
         if (map.blocks > 1) return getString(R.string.toast_range_blocks, map.blocks);
-        return getString(R.string.toast_range_region);
+        return getString(R.string.toast_range_tap_start);
     }
 
     private static Bitmap bitmapFromHardware(HardwareBuffer hb, ColorSpace cs) {
@@ -1018,6 +1029,7 @@ public class ClipService extends AccessibilityService
         int y = Math.round(rawY);
         if (rangePhase == RANGE_START) {
             rangeStartY = y;
+            scrollAtStart = readScrollOffset();
             // 線を描く前の画面だけを先頭にする。緑線が入ったコマは開始にしない。
             if (sectionStartBmp == null) {
                 Bitmap held = ProjectionService.copyHeld();
@@ -1052,6 +1064,7 @@ public class ClipService extends AccessibilityService
             naturalScroll = false;
             naturalGen++;
             rangeEndY = y;
+            scrollAtEnd = readScrollOffset();
             queuedScroll = false;
             if (marks != null) marks.setEnd(y);
             if (rangeShotBusy) {
@@ -1588,6 +1601,7 @@ public class ClipService extends AccessibilityService
         if (gen != naturalGen || !naturalScroll || !rangeMode || stitching) return;
         if (ProjectionService.consumeContentChange()) {
             rangeScrolled = true;
+            userScrolled = true;
             lastScrollMotion = SystemClock.uptimeMillis();
         }
         main.postDelayed(() -> pumpFingerScroll(gen), 80);
@@ -1698,146 +1712,112 @@ public class ClipService extends AccessibilityService
                 return;
             }
             // スクロールしたなら、見た目が似ていても1画面の切り抜きにしない。
-            if (!rangeScrolled) {
+            if (!rangeScrolled && !userScrolled) {
                 deliverSectionImage(token, true);
                 return;
             }
             android.graphics.Rect bounds = screenBounds();
             gestureSpan = Math.max(dp(80), bounds.height() * 30 / 100);
             sectionSteps = 0;
-            alignToStart(token, false);
+            if (sectionEndBmp != null) holdPrev(sectionEndBmp);
+            walkBack(token, true);
         }, 200);
     }
 
-    /** 開始画面と重なるまで戻す。重なりが測れるまで先の区間は足さない。 */
-    private void alignToStart(int token, boolean seekDown) {
+    /**
+     * 終了画面から開始画面まで、測れた分だけ戻して足す。
+     * 終了の先には進まない。開始とつながらなければ保存しない。
+     */
+    private void walkBack(int token, boolean lowerIsEnd) {
         if (token != sectionToken || !rangeMode) return;
-        Bitmap live = ProjectionService.copyHeld();
-        if (live == null || sectionStartBmp == null) {
-            if (live != null) live.recycle();
+        if (sectionPrev == null || sectionStartBmp == null) {
             abandonSection(token);
             return;
         }
-        sectionStartBmp = fitBitmap(sectionStartBmp, live.getWidth(), live.getHeight());
-        if (sectionEndBmp != null) sectionEndBmp = fitBitmap(sectionEndBmp, live.getWidth(), live.getHeight());
+        sectionStartBmp = fitBitmap(sectionStartBmp, sectionPrev.getWidth(), sectionPrev.getHeight());
+        int h = sectionPrev.getHeight();
         int[] band = buttonBand(sectionStartBmp);
-        StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, live, band[0], band[1]);
-        int h = sectionStartBmp.getHeight();
-        boolean onStart = rel != null && (rel.unchanged || (rel.confident && Math.abs(rel.dy) < 8));
-        if (onStart) {
-            holdPrev(live);
-            gestureSpan = Math.max(dp(80), screenBounds().height() * 30 / 100);
-            sectionSteps = 0;
-            stepForward(token);
+        StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, sectionPrev, band[0], band[1]);
+        if (rel != null && (rel.unchanged || (rel.confident && rel.dy >= 0 && rel.dy < 8))) {
+            deliverSectionImage(token, false);
             return;
         }
         if (rel != null && SectionPages.usableDown(rel, h)) {
             int[] rows = SectionSpan.appendedRows(h, rel.dy);
-            sectionStrips.add(SectionPages.crop(live, rows[0], rows[1]));
-            holdPrev(live);
-            gestureSpan = Math.max(dp(80), screenBounds().height() * 30 / 100);
-            sectionSteps = 0;
-            stepForward(token);
+            sectionStrips.add(0, SectionPages.crop(sectionPrev, rows[0], rows[1]));
+            deliverSectionImage(token, false);
             return;
         }
-        live.recycle();
-        if (sectionSteps >= 60) {
+        if (sectionSteps >= 80) {
             abandonSection(token);
             return;
         }
         sectionSteps++;
-        Bitmap snap = ProjectionService.copyHeld();
-        int[] before = snap == null ? null : ProjectionService.contentSignature(snap);
-        if (snap != null) snap.recycle();
-        scrollBy(seekDown, gestureSpan, () -> {
-            if (token != sectionToken || !rangeMode) return;
-            Bitmap after = ProjectionService.copyHeld();
-            int[] afterSig = after == null ? null : ProjectionService.contentSignature(after);
-            if (after != null) after.recycle();
-            if (ProjectionService.samePage(before, afterSig)) {
-                alignToStart(token, !seekDown);
-                return;
-            }
-            alignToStart(token, seekDown);
-        });
-    }
-
-    /** 測れた分だけ足す。測れない移動は短くしてやり直す。 */
-    private void stepForward(int token) {
-        if (token != sectionToken || !rangeMode) return;
-        if (sectionSteps >= 60 || sectionPrev == null) {
-            abandonSection(token);
-            return;
-        }
         int tried = gestureSpan;
-        scrollBy(true, tried, () -> {
-            if (token != sectionToken || !rangeMode) return;
-            Bitmap next = ProjectionService.copyHeld();
-            if (next == null || sectionPrev == null) {
-                if (next != null) next.recycle();
-                abandonSection(token);
-                return;
-            }
-            StitchMath.Shift shift = SectionPages.shift(sectionPrev, next, 0, 0);
-            int h = sectionPrev.getHeight();
-            if (!SectionPages.usableDown(shift, h)) {
-                next.recycle();
+        int posBefore = readScrollOffset();
+        scrollBy(false, tried, () -> {
+            if (token != sectionToken || !rangeMode || sectionPrev == null) return;
+            Bitmap earlier = ProjectionService.copyHeld();
+            int posAfter = readScrollOffset();
+            int movedPx = posBefore >= 0 && posAfter >= 0 ? posBefore - posAfter : -1;
+            StitchMath.Shift step = earlier == null ? null : SectionPages.shift(earlier, sectionPrev, 0, 0);
+            int dy = movedPx > 4 ? movedPx * h / Math.max(1, rangeScreenH) : -1;
+            if (!SectionPages.usableDown(step, h) && (dy <= 4 || dy >= h * 85 / 100)) {
+                if (earlier != null) earlier.recycle();
                 int min = Math.max(dp(48), screenBounds().height() * 12 / 100);
+                if (tried <= min && movedPx <= 4 && (step == null || step.unchanged)) {
+                    abandonSection(token);
+                    return;
+                }
                 if (tried <= min) {
                     abandonSection(token);
                     return;
                 }
                 gestureSpan = Math.max(min, tried / 2);
-                scrollBy(false, tried, () -> stepForward(token));
+                scrollBy(true, tried, () -> walkBack(token, lowerIsEnd));
                 return;
             }
-            int endY = rangeEndY < 0 ? h - 1 : rangeEndY * h / Math.max(1, rangeScreenH);
-            if (reachedEnd(h, shift.dy, endY, next, tried, token)) return;
-            int[] rows = SectionSpan.appendedRows(h, shift.dy);
-            sectionStrips.add(SectionPages.crop(next, rows[0], rows[1]));
-            holdPrev(next);
+            if (dy <= 4 && step != null) dy = step.dy;
+            if (SectionSpan.appendedRows(h, dy) == null) {
+                if (earlier != null) earlier.recycle();
+                abandonSection(token);
+                return;
+            }
+            int endY = frameEndY(h);
+            if (lowerIsEnd) {
+                int[] cut = SectionSpan.endRows(h, dy, endY);
+                if (cut[2] > 0) {
+                    // 終了タップは1つ前の画面にある。終了画面は足さない。
+                    rangeEndY = Math.round((endY + dy) * rangeScreenH / (float) h);
+                    holdPrev(earlier);
+                    walkBack(token, true);
+                    return;
+                }
+                if (cut[1] > cut[0]) sectionStrips.add(SectionPages.crop(sectionPrev, cut[0], cut[1]));
+            } else {
+                int[] rows = SectionSpan.appendedRows(h, dy);
+                sectionStrips.add(0, SectionPages.crop(sectionPrev, rows[0], rows[1]));
+            }
+            holdPrev(earlier);
             gestureSpan = Math.max(dp(80), screenBounds().height() * 30 / 100);
-            sectionSteps++;
-            stepForward(token);
+            walkBack(token, false);
         });
     }
 
-    /**
-     * 終了画面そのものか、終了画面を過ぎたか。ぴったり 8px で止まらなくてもそこで終える。
-     * 過ぎた先は足さない。
-     */
-    private boolean reachedEnd(int frameH, int stepDy, int endY, Bitmap next, int tried, int token) {
-        if (sectionEndBmp == null) return false;
-        sectionEndBmp = fitBitmap(sectionEndBmp, next.getWidth(), next.getHeight());
-        StitchMath.Shift versus = SectionPages.shift(sectionEndBmp, next, 0, 0);
-        boolean onEnd = versus != null && versus.unchanged;
-        boolean past = versus != null && versus.confident && versus.dy > 8;
-        if (!onEnd && !past) return false;
-        next.recycle();
-        int dy = stepDy;
-        if (past) {
-            StitchMath.Shift toEnd = SectionPages.shift(sectionPrev, sectionEndBmp, 0, 0);
-            if (!SectionPages.usableDown(toEnd, frameH)) {
-                int min = Math.max(dp(48), screenBounds().height() * 12 / 100);
-                if (tried <= min) {
-                    abandonSection(token);
-                    return true;
-                }
-                gestureSpan = Math.max(min, tried / 2);
-                scrollBy(false, tried, () -> stepForward(token));
-                return true;
-            }
-            dy = toEnd.dy;
-        }
-        if (SectionSpan.appendedRows(frameH, dy) == null) {
-            abandonSection(token);
-            return true;
-        }
-        int[] cut = SectionSpan.endRows(frameH, dy, endY);
-        if (cut[2] > 0) trimLastStrip(cut[2]);
-        if (cut[1] > cut[0]) sectionStrips.add(SectionPages.crop(sectionEndBmp, cut[0], cut[1]));
-        deliverSectionImage(token, false);
-        return true;
+    private int frameEndY(int frameH) {
+        if (rangeEndY < 0 || rangeScreenH <= 0) return frameH - 1;
+        return Math.max(0, Math.min(frameH, rangeEndY * frameH / rangeScreenH));
+    }
+
+    private int[] scaleYs(int[] ys, int frameH) {
+        if (ys == null || frameH <= 0 || rangeScreenH <= 0) return new int[0];
+        int[] out = new int[ys.length];
+        for (int i = 0; i < ys.length; i++) out[i] = ys[i] * frameH / rangeScreenH;
+        return out;
+    }
+
+    private int readScrollOffset() {
+        return ContentSections.pixelOffset(getRootInActiveWindow(), rangeScreenH);
     }
 
     private void abandonSection(int token) {
@@ -1855,7 +1835,8 @@ public class ClipService extends AccessibilityService
     }
 
     private void holdPrev(Bitmap next) {
-        if (sectionPrev != null && sectionPrev != sectionStartBmp && sectionPrev != next) {
+        if (sectionPrev != null && sectionPrev != sectionStartBmp
+                && sectionPrev != sectionEndBmp && sectionPrev != next) {
             sectionPrev.recycle();
         }
         sectionPrev = next;
@@ -1923,7 +1904,9 @@ public class ClipService extends AccessibilityService
             Bitmap out = null;
             File file = null;
             try {
-                out = SectionPages.join(start, startY, strips, sameScreen, endY);
+                int[] tops = scaleYs(blockTops, start == null ? 0 : start.getHeight());
+                int[] bots = scaleYs(blockBottoms, start == null ? 0 : start.getHeight());
+                out = SectionPages.join(start, startY, strips, sameScreen, endY, tops, bots);
                 if (out != null) file = writePng(out);
             } catch (Throwable ex) {
                 Log.e(TAG, "section save", ex);
@@ -2031,6 +2014,7 @@ public class ClipService extends AccessibilityService
         rangeShotBusy = false;
         limitStop = false;
         rangeScrolled = false;
+        userScrolled = false;
         following = false;
         followLifted = false;
         needStartFrame = false;

@@ -8,10 +8,14 @@ final class ContentSections {
     static final class Map {
         final int blocks;
         final int scrollPages;
+        final int[] tops;
+        final int[] bottoms;
 
-        Map(int blocks, int scrollPages) {
+        Map(int blocks, int scrollPages, int[] tops, int[] bottoms) {
             this.blocks = blocks;
             this.scrollPages = scrollPages;
+            this.tops = tops;
+            this.bottoms = bottoms;
         }
     }
 
@@ -19,18 +23,39 @@ final class ContentSections {
     }
 
     static Map read(AccessibilityNodeInfo root, int screenW, int screenH) {
-        if (root == null || screenH <= 0) return new Map(0, 0);
+        if (root == null || screenH <= 0) return new Map(0, 0, new int[0], new int[0]);
         int[] budget = new int[]{120};
         AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
         int pages = 0;
-        int blocks = 0;
+        int[] tops = new int[0];
+        int[] bottoms = new int[0];
         if (scroll != null) {
             pages = pagesOf(scroll, screenH);
-            blocks = countBlocks(scroll, screenW, screenH);
+            int[][] blocks = collectBlocks(scroll, screenW, screenH);
+            tops = blocks[0];
+            bottoms = blocks[1];
             if (scroll != root) scroll.recycle();
         }
         root.recycle();
-        return new Map(Math.max(blocks, scroll == null ? 0 : 1), pages);
+        return new Map(tops.length, pages, tops, bottoms);
+    }
+
+    /** スクロール位置が画素らしいときだけ返す。それ以外は -1。 */
+    static int pixelOffset(AccessibilityNodeInfo root, int screenH) {
+        if (root == null || screenH <= 0) return -1;
+        int[] budget = new int[]{80};
+        AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
+        int offset = -1;
+        if (scroll != null) {
+            AccessibilityNodeInfo.RangeInfo info = scroll.getRangeInfo();
+            if (info != null) {
+                float span = info.getMax() - info.getMin();
+                if (span > screenH * 0.5f) offset = Math.round(info.getCurrent());
+            }
+            if (scroll != root) scroll.recycle();
+        }
+        root.recycle();
+        return offset;
     }
 
     private static AccessibilityNodeInfo findScroll(AccessibilityNodeInfo node, int depth, int[] budget) {
@@ -63,9 +88,11 @@ final class ContentSections {
         return 0;
     }
 
-    private static int countBlocks(AccessibilityNodeInfo scroll, int screenW, int screenH) {
+    private static int[][] collectBlocks(AccessibilityNodeInfo scroll, int screenW, int screenH) {
         int count = Math.min(scroll.getChildCount(), 24);
-        int blocks = 0;
+        int[] tops = new int[count];
+        int[] bottoms = new int[count];
+        int n = 0;
         int lastBottom = -10000;
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = scroll.getChild(i);
@@ -74,14 +101,23 @@ final class ContentSections {
             child.getBoundsInScreen(rect);
             child.recycle();
             if (rect.height() < 32 || rect.bottom <= 0 || rect.top >= screenH) continue;
-            if (rect.width() < screenW / 5) continue;
-            if (rect.top <= lastBottom + 8) {
-                lastBottom = Math.max(lastBottom, rect.bottom);
+            if (rect.width() < Math.max(1, screenW) / 5) continue;
+            int top = Math.max(0, rect.top);
+            int bottom = Math.min(screenH, rect.bottom);
+            if (top <= lastBottom + 8) {
+                if (n > 0) bottoms[n - 1] = Math.max(bottoms[n - 1], bottom);
+                lastBottom = Math.max(lastBottom, bottom);
                 continue;
             }
-            blocks++;
-            lastBottom = rect.bottom;
+            tops[n] = top;
+            bottoms[n] = bottom;
+            n++;
+            lastBottom = bottom;
         }
-        return blocks;
+        int[] outTop = new int[n];
+        int[] outBot = new int[n];
+        System.arraycopy(tops, 0, outTop, 0, n);
+        System.arraycopy(bottoms, 0, outBot, 0, n);
+        return new int[][]{outTop, outBot};
     }
 }

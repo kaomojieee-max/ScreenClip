@@ -10,6 +10,10 @@ public class SectionSpanTest {
         expect(end[0] == 800 && end[1] == 900 && end[2] == 0, "end inside the new rows");
         int[] high = SectionSpan.endRows(1000, 200, 100);
         expect(high[0] == 0 && high[1] == 0 && high[2] == 700, "end in the upper overlap trims the previous section");
+        int[][] pieces = SectionSpan.startPieces(1000, 100, new int[]{0, 400}, new int[]{400, 900});
+        expect(pieces.length == 3 && pieces[0][0] == 100 && pieces[0][1] == 400
+                && pieces[1][0] == 400 && pieces[1][1] == 900
+                && pieces[2][0] == 900 && pieces[2][1] == 1000, "blocks cut the start page");
         int[] same = SectionSpan.sameScreen(1000, 100, 400);
         expect(same[0] == 100 && same[1] == 400, "same screen");
         System.out.println("SectionSpanTest ok");
