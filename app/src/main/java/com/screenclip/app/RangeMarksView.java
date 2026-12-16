@@ -13,7 +13,8 @@ final class RangeMarksView extends View {
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int startY = -1;
     private int endY = -1;
-    private boolean startAbove;
+    /** スクロールで元の内容が画面外へ出たあと、別の場所に開始線を描き直さない。 */
+    private boolean startMarkerHidden;
 
     RangeMarksView(Context context) {
         super(context);
@@ -28,6 +29,7 @@ final class RangeMarksView extends View {
 
     void setStart(int screenY) {
         startY = screenY;
+        startMarkerHidden = false;
         invalidate();
     }
 
@@ -44,13 +46,14 @@ final class RangeMarksView extends View {
     void clearAll() {
         startY = -1;
         endY = -1;
-        startAbove = false;
+        startMarkerHidden = false;
         invalidate();
     }
 
-    void setStartAbove(boolean above) {
-        if (startAbove == above) return;
-        startAbove = above;
+    /** 開始線を画面の別の位置へ動かさず、描くのをやめる。 */
+    void hideStartMarker() {
+        if (startMarkerHidden) return;
+        startMarkerHidden = true;
         invalidate();
     }
 
@@ -62,9 +65,8 @@ final class RangeMarksView extends View {
         int[] loc = new int[2];
         getLocationOnScreen(loc);
         int origin = loc[1];
-        int start = startY < 0 ? -1 : startY - origin;
+        int start = startY < 0 || startMarkerHidden ? -1 : startY - origin;
         int end = endY < 0 ? -1 : endY - origin;
-        if (startAbove && startY >= 0) start = 0;
         if (start >= 0 && end >= 0) {
             int top = Math.max(0, Math.min(start, end));
             int bot = Math.min(h, Math.max(start, end));
@@ -73,11 +75,7 @@ final class RangeMarksView extends View {
                 canvas.drawRect(0, top, w, bot, fill);
             }
         }
-        if (startAbove && startY >= 0) {
-            drawLabel(canvas, dp(12), dp(96), "開始は上");
-        } else if (start >= 0) {
-            drawRule(canvas, w, start, 0xFF2E7D32, "開始");
-        }
+        if (start >= 0) drawRule(canvas, w, start, 0xFF2E7D32, "開始");
         if (end >= 0) drawRule(canvas, w, end, 0xFFEF6C00, "終了");
     }
 
