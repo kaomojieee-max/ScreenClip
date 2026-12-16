@@ -40,22 +40,60 @@ final class ContentSections {
         return new Map(tops.length, pages, tops, bottoms);
     }
 
-    /** スクロール位置が画素らしいときだけ返す。それ以外は -1。 */
-    static int pixelOffset(AccessibilityNodeInfo root, int screenH) {
-        if (root == null || screenH <= 0) return -1;
+    static final class Mark {
+        final int kind;
+        final int current;
+        final int min;
+        final int max;
+
+        Mark(int kind, int current, int min, int max) {
+            this.kind = kind;
+            this.current = current;
+            this.min = min;
+            this.max = max;
+        }
+    }
+
+    /** ページ番号か、画素のスクロール位置。どちらでもなければ NONE。 */
+    static Mark mark(AccessibilityNodeInfo root, int screenH) {
+        if (root == null || screenH <= 0) return new Mark(SectionGrid.NONE, -1, 0, 0);
         int[] budget = new int[]{80};
         AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
-        int offset = -1;
+        Mark mark = new Mark(SectionGrid.NONE, -1, 0, 0);
         if (scroll != null) {
             AccessibilityNodeInfo.RangeInfo info = scroll.getRangeInfo();
             if (info != null) {
                 float span = info.getMax() - info.getMin();
-                if (span > screenH * 0.5f) offset = Math.round(info.getCurrent());
+                int current = Math.round(info.getCurrent());
+                int min = Math.round(info.getMin());
+                int max = Math.round(info.getMax());
+                if (span > screenH * 0.5f) {
+                    mark = new Mark(SectionGrid.PIXEL, current, min, max);
+                } else if (span >= 1.5f && span <= 500f) {
+                    mark = new Mark(SectionGrid.PAGE, current, min, max);
+                }
             }
             if (scroll != root) scroll.recycle();
         }
         root.recycle();
-        return offset;
+        return mark;
+    }
+
+    /** スクロール容器を1区間動かす。ページ番号がある文書では1ページ進む。 */
+    static boolean scrollOne(AccessibilityNodeInfo root, boolean forward) {
+        if (root == null) return false;
+        int[] budget = new int[]{80};
+        AccessibilityNodeInfo scroll = findScroll(root, 0, budget);
+        boolean moved = false;
+        if (scroll != null) {
+            int action = forward
+                    ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+            moved = scroll.performAction(action);
+            if (scroll != root) scroll.recycle();
+        }
+        root.recycle();
+        return moved;
     }
 
     private static AccessibilityNodeInfo findScroll(AccessibilityNodeInfo node, int depth, int[] budget) {
@@ -77,14 +115,11 @@ final class ContentSections {
         AccessibilityNodeInfo.RangeInfo info = node.getRangeInfo();
         if (info == null) return 0;
         float span = info.getMax() - info.getMin();
-        if (span <= 1.5f) return 0;
-        if (info.getType() == AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT && span > 1f && span <= 500f) {
-            return Math.round(span);
-        }
         if (span > screenH * 0.5f) {
             int cell = Math.max(1, screenH * 7 / 10);
             return (int) Math.ceil(span / cell);
         }
+        if (span >= 1.5f && span <= 500f) return Math.round(span);
         return 0;
     }
 
