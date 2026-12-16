@@ -170,8 +170,7 @@ final class ButtonAppearance {
         v.setPadding(pad, pad, pad, pad);
         v.setScaleType(ImageView.ScaleType.FIT_CENTER);
         int iconRes = ICONS[icon];
-        if (status == STATUS_WORKING) iconRes = R.drawable.ic_status_ring;
-        else if (status == STATUS_SENDING) iconRes = R.drawable.ic_status_up;
+        if (status == STATUS_SENDING) iconRes = R.drawable.ic_status_up;
         else if (status == STATUS_OK) {
             iconRes = R.drawable.ic_status_check;
             iconColor = 0xFF2E7D32;

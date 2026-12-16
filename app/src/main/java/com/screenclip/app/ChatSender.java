@@ -126,19 +126,82 @@ final class ChatSender {
         }
 
         private boolean openUrl(String raw) {
-            if (raw == null) return false;
-            Uri uri = Uri.parse(raw);
-            String scheme = uri.getScheme();
-            if (scheme == null || !(scheme.equals("https") || scheme.equals("http"))) return false;
+            String prepared = normalize(raw);
+            if (prepared == null) return false;
+            Uri uri = Uri.parse(prepared);
+            if (isViewOnlyLink(uri)) {
+                svc.toast(svc.getString(R.string.toast_view_only_link));
+            }
             Intent i = new Intent(Intent.ACTION_VIEW, uri);
+            i.addCategory(Intent.CATEGORY_BROWSABLE);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            i.putExtra(Browser.EXTRA_APPLICATION_ID, svc.getPackageName());
+            String browser = browserPackage();
+            if (browser != null) i.setPackage(browser);
             try {
                 svc.startActivity(i);
                 return true;
             } catch (ActivityNotFoundException | SecurityException e) {
-                return false;
+                if (browser == null) return false;
+                i.setPackage(null);
+                try {
+                    svc.startActivity(i);
+                    return true;
+                } catch (ActivityNotFoundException | SecurityException again) {
+                    return false;
+                }
             }
+        }
+
+        /** 共有リンクや、チャットアプリの「閲覧専用」画面に落ちない開き方にする。 */
+        private String normalize(String raw) {
+            if (raw == null) return null;
+            String t = raw.trim();
+            if (t.length() >= 2 && t.charAt(0) == '<' && t.charAt(t.length() - 1) == '>') {
+                t = t.substring(1, t.length() - 1).trim();
+            }
+            if (t.isEmpty()) return null;
+            Uri uri = Uri.parse(t);
+            String scheme = uri.getScheme();
+            if (scheme == null || !(scheme.equals("https") || scheme.equals("http"))) return null;
+            // パスは変えない。フラグメントだけ外す。共有用パスへ書き換えない。
+            return uri.buildUpon().fragment(null).build().toString();
+        }
+
+        private boolean isViewOnlyLink(Uri uri) {
+            String path = uri.getPath();
+            if (path == null) return false;
+            String p = path.toLowerCase(java.util.Locale.US);
+            return p.contains("/share/") || p.endsWith("/share")
+                    || p.contains("/public/") || p.contains("/shared/");
+        }
+
+        private String browserPackage() {
+            Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"));
+            probe.addCategory(Intent.CATEGORY_BROWSABLE);
+            ResolveInfo def = svc.getPackageManager().resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY);
+            if (def != null && def.activityInfo != null && !isChatApp(def.activityInfo.packageName)) {
+                return def.activityInfo.packageName;
+            }
+            String[] browsers = {
+                    "com.android.chrome",
+                    "com.chrome.beta",
+                    "com.sec.android.app.sbrowser",
+                    "org.mozilla.firefox",
+                    "com.microsoft.emmx",
+                    "com.brave.browser",
+                    "com.opera.browser",
+                    "com.android.browser"
+            };
+            for (String b : browsers) {
+                if (installed(b)) return b;
+            }
+            return null;
+        }
+
+        private boolean isChatApp(String pkg) {
+            return "com.anthropic.claude".equals(pkg)
+                    || "com.openai.chatgpt".equals(pkg)
+                    || "com.openai.chat".equals(pkg);
         }
 
         private boolean installed(String pkg) {
@@ -169,8 +232,34 @@ final class ChatSender {
             }
         }
 
+        private boolean pageSaysViewOnly() {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root == null) return false;
+            String text = visibleText(root, 0).toLowerCase(java.util.Locale.ROOT);
+            return text.contains("閲覧専用") || text.contains("view only")
+                    || text.contains("read-only") || text.contains("read only");
+        }
+
+        private String visibleText(AccessibilityNodeInfo n, int depth) {
+            if (n == null || depth > 8) return "";
+            StringBuilder b = new StringBuilder();
+            CharSequence t = n.getText();
+            if (t != null) b.append(t).append(' ');
+            CharSequence d = n.getContentDescription();
+            if (d != null) b.append(d).append(' ');
+            int count = Math.min(n.getChildCount(), 40);
+            for (int i = 0; i < count; i++) {
+                b.append(visibleText(n.getChild(i), depth + 1));
+            }
+            return b.toString();
+        }
+
         void findSendOrPaste() {
             if (cancelled) return;
+            if (pageSaysViewOnly()) {
+                fail(R.string.toast_view_only_page);
+                return;
+            }
             AccessibilityNodeInfo root = svc.getRootInActiveWindow();
             AccessibilityNodeInfo send = root == null ? null : sendButton(root, composer());
             if (autoSend && send != null) {
@@ -215,6 +304,10 @@ final class ChatSender {
 
         void findAndPaste() {
             if (cancelled) return;
+            if (pageSaysViewOnly()) {
+                fail(R.string.toast_view_only_page);
+                return;
+            }
             AccessibilityNodeInfo edit = composer();
             if (edit == null) {
                 if (now() > deadline) {

@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
     private final View[] swatches = new View[ButtonAppearance.COLORS.length];
     private final Button[] shapeButtons = new Button[ButtonAppearance.SHAPE_COUNT];
     private final Button[] iconButtons = new Button[ButtonAppearance.ICON_COUNT];
-    private final Button[] sendButtons = new Button[4];
+    private final Button[] sendButtons = new Button[2];
     private TextView sendHelp;
     private TextView sizeLabel;
     private TextView alphaLabel;
@@ -42,6 +42,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         prefs = Prefs.get(this);
+        int savedMode = prefs.getInt(Prefs.KEY_SEND_MODE, Prefs.SEND_URL);
+        if (savedMode != Prefs.SEND_COPY && savedMode != Prefs.SEND_URL) {
+            prefs.edit().putInt(Prefs.KEY_SEND_MODE, Prefs.SEND_URL).apply();
+        }
 
         status = findViewById(R.id.status);
         urlInput = findViewById(R.id.chat_url);
@@ -168,9 +172,7 @@ public class MainActivity extends Activity {
     private void buildSendRow() {
         int[] labels = {
                 R.string.send_mode_copy,
-                R.string.send_mode_url,
-                R.string.send_mode_claude,
-                R.string.send_mode_chatgpt
+                R.string.send_mode_url
         };
         LinearLayout row = findViewById(R.id.send_mode_row);
         for (int i = 0; i < labels.length; i++) {
@@ -188,9 +190,7 @@ public class MainActivity extends Activity {
     private void refreshSendMode() {
         int mode = prefs.getInt(Prefs.KEY_SEND_MODE, Prefs.SEND_URL);
         paintChoices(sendButtons, mode);
-        int help = R.string.send_help_url;
-        if (mode == Prefs.SEND_COPY) help = R.string.send_help_copy;
-        else if (mode == Prefs.SEND_CLAUDE || mode == Prefs.SEND_CHATGPT) help = R.string.send_help_app;
+        int help = mode == Prefs.SEND_COPY ? R.string.send_help_copy : R.string.send_help_url;
         sendHelp.setText(help);
         int urlVis = mode == Prefs.SEND_URL ? View.VISIBLE : View.GONE;
         findViewById(R.id.url_help).setVisibility(urlVis);
