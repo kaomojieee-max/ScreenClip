@@ -100,16 +100,18 @@ final class RangeAssembler {
             tape.add(px, w, h, shot.clean, 0, 0);
         }
         if (!tape.started()) return new Built(null, false, false, 0);
-        if (tape.hasGap() || (scrolled && tape.frames() < 2)) {
-            return new Built(null, true, tape.capped(), tape.frames());
-        }
         int fh = tape.frameH();
         int ph = tape.panoramaHeight();
+        boolean grew = ph > fh + 8;
+        boolean longShot = scrolled || grew;
+        if (tape.hasGap() || (longShot && tape.frames() < 2)) {
+            return new Built(null, true, tape.capped(), tape.frames());
+        }
         int sy = scale(startY, screenH, fh);
         int ey = scale(haveEnd ? endY : fh - 1, screenH, fh);
         int top;
         int bottom;
-        if (!scrolled || tape.frames() < 2) {
+        if (!longShot || tape.frames() < 2) {
             int[] rows = RangeSpan.rows(fh, fh, sy, ey, false);
             top = rows[0];
             bottom = rows[1];

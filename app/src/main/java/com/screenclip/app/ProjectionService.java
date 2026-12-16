@@ -84,6 +84,13 @@ public class ProjectionService extends Service {
     private long lastSave;
     private int saved;
     private boolean limitTold;
+    /** 画面が止まって次のバッファが来なくても、直前の画面を残す。 */
+    private Bitmap held;
+    private long heldAt;
+    private long heldFlushedAt;
+    private boolean watchContent;
+    private int[] baselineSig;
+    private boolean contentChanged;
 
     static void setListener(Listener l) {
         listener = l;
@@ -111,10 +118,53 @@ public class ProjectionService extends Service {
         return s.begin(dir);
     }
 
-    /** false のあいだは、線が見えているコマを保存しない。 */
+    /** false のあいだは、線が見えているコマを保存しない。最新の画面は捨てずに残す。 */
     static void setAcceptFrames(boolean accept) {
         ProjectionService s = instance;
         if (s != null) s.acceptFrames = accept;
+    }
+
+    /** 直近のバッファの時刻。まだ一枚も来ていなければ 0。 */
+    static long heldTime() {
+        ProjectionService s = instance;
+        return s == null ? 0 : s.heldAt;
+    }
+
+    /**
+     * いま残している画面を1コマとして保存する。
+     * 画面が止まって新しいバッファが来ないときでも、直前の画面を使える。
+     */
+    static boolean saveHeldFrame() {
+        ProjectionService s = instance;
+        if (s == null) return false;
+        return s.flushHeld();
+    }
+
+    /** このあと届く画面が、呼び出し時点と違えば contentDidChange が true。 */
+    static void watchForChange() {
+        ProjectionService s = instance;
+        if (s == null) return;
+        synchronized (LOCK) {
+            s.watchContent = true;
+            s.contentChanged = false;
+            s.baselineSig = null;
+        }
+    }
+
+    static boolean contentDidChange() {
+        ProjectionService s = instance;
+        if (s == null) return false;
+        synchronized (LOCK) {
+            return s.contentChanged;
+        }
+    }
+
+    static void endWatch() {
+        ProjectionService s = instance;
+        if (s == null) return;
+        synchronized (LOCK) {
+            s.watchContent = false;
+        }
     }
 
     static void setHideOccluder(boolean hide) {
@@ -240,44 +290,15 @@ public class ProjectionService extends Service {
                 }
                 return;
             }
-            if (!acceptFrames) return;
-            long now = SystemClock.uptimeMillis();
-            if (saved > 0 && now - lastSave < MIN_GAP_MS) return;
-            boolean clean = hideOccluder;
             Bitmap bmp = toBitmap(image);
             if (bmp == null) return;
             if (isBlank(bmp)) {
                 bmp.recycle();
                 return;
             }
-            File dir = recordDir();
-            File file = new File(dir, String.format(java.util.Locale.US, "f_%04d.jpg", saved));
-            try (FileOutputStream out = new FileOutputStream(file)) {
-                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
-                    //noinspection ResultOfMethodCallIgnored
-                    file.delete();
-                    return;
-                }
-                out.flush();
-                out.getFD().sync();
-            } catch (Exception e) {
-                Log.e(TAG, "frame save", e);
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
-                return;
-            } finally {
-                bmp.recycle();
-            }
-            synchronized (LOCK) {
-                if (!recording) {
-                    //noinspection ResultOfMethodCallIgnored
-                    file.delete();
-                    return;
-                }
-                shots.add(new RangeAssembler.Shot(file, clean));
-                saved++;
-                lastSave = now;
-            }
+            remember(bmp);
+            if (acceptFrames) writeShot(bmp, hideOccluder, false);
+            bmp.recycle();
         } finally {
             image.close();
         }
@@ -299,6 +320,13 @@ public class ProjectionService extends Service {
             hideOccluder = true;
             acceptFrames = false;
             recording = true;
+            if (held != null) held.recycle();
+            held = null;
+            heldAt = 0;
+            heldFlushedAt = 0;
+            watchContent = false;
+            baselineSig = null;
+            contentChanged = false;
         }
         return true;
     }
@@ -311,11 +339,115 @@ public class ProjectionService extends Service {
         out.screenH = screenH;
         synchronized (LOCK) {
             recording = false;
+            watchContent = false;
             out.shots.addAll(shots);
             shots.clear();
             saved = 0;
+            if (held != null) held.recycle();
+            held = null;
+            heldAt = 0;
         }
         return out;
+    }
+
+    /** 画面が動いていなくても、あとから保存できるよう最新の1枚を残す。 */
+    private void remember(Bitmap src) {
+        Bitmap copy = src.copy(Bitmap.Config.ARGB_8888, false);
+        if (copy == null) return;
+        int[] sig = signature(copy);
+        synchronized (LOCK) {
+            if (held != null) held.recycle();
+            held = copy;
+            heldAt = SystemClock.uptimeMillis();
+            if (watchContent && baselineSig == null) baselineSig = sig;
+            else if (watchContent && differs(baselineSig, sig)) contentChanged = true;
+        }
+    }
+
+    private boolean flushHeld() {
+        Bitmap copy;
+        long at;
+        synchronized (LOCK) {
+            if (!recording || held == null || heldAt == 0 || heldAt == heldFlushedAt) return false;
+            copy = held.copy(Bitmap.Config.ARGB_8888, false);
+            at = heldAt;
+        }
+        if (copy == null) return false;
+        boolean wrote = writeShot(copy, true, true);
+        copy.recycle();
+        if (wrote) {
+            synchronized (LOCK) {
+                heldFlushedAt = at;
+            }
+        }
+        return wrote;
+    }
+
+    private boolean writeShot(Bitmap bmp, boolean clean, boolean force) {
+        File dir = recordDir();
+        File file;
+        synchronized (LOCK) {
+            if (!recording || saved >= MAX_FRAMES) return false;
+            long now = SystemClock.uptimeMillis();
+            if (!force && saved > 0 && now - lastSave < MIN_GAP_MS) return false;
+            file = new File(dir, String.format(java.util.Locale.US, "f_%04d.jpg", saved));
+            saved++;
+            lastSave = now;
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            if (!bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                return false;
+            }
+            out.flush();
+            out.getFD().sync();
+        } catch (Exception e) {
+            Log.e(TAG, "frame save", e);
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            return false;
+        }
+        synchronized (LOCK) {
+            if (!recording) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                return false;
+            }
+            shots.add(new RangeAssembler.Shot(file, clean));
+        }
+        return true;
+    }
+
+    /** 中央付近の明るさ。線1本や時計では動かず、スクロールでは動く。 */
+    private static int[] signature(Bitmap bmp) {
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] sig = new int[48];
+        if (w <= 1 || h <= 1) return sig;
+        int y0 = h / 8;
+        int y1 = h - h / 10;
+        int x0 = w / 10;
+        int x1 = w - w / 10;
+        int i = 0;
+        for (int row = 0; row < 6; row++) {
+            int y = y0 + (y1 - y0) * row / 5;
+            for (int col = 0; col < 8; col++) {
+                int x = x0 + (x1 - x0) * col / 7;
+                int p = bmp.getPixel(x, y);
+                sig[i++] = (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 4 + (p & 255)) / 8;
+            }
+        }
+        return sig;
+    }
+
+    private static boolean differs(int[] a, int[] b) {
+        if (a == null || b == null || a.length != b.length) return false;
+        int n = 0;
+        for (int i = 0; i < a.length; i++) {
+            if (Math.abs(a[i] - b[i]) > 18) n++;
+        }
+        return n >= 16;
     }
 
     private File recordDir() {
