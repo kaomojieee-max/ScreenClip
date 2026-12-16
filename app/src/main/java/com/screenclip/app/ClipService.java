@@ -184,14 +184,28 @@ public class ClipService extends AccessibilityService
     private int lastPlaceShift = Integer.MIN_VALUE;
     /** 子の番号を文書の位置に使えたときだけ。画面外の子があるだけでは立てない。 */
     private boolean planByChild;
-    /** 撮影で、前の画面と重なる新しい塊を挟んだ数。終了を開始の隣に置いただけでは増えない。 */
-    private int bridges;
     /** 開始の画面と終了の画面が、あいだの区間を飛ばさずにつながった。 */
     private boolean rangeJoined;
-    /** 今の移動は、前の塊が残らないまま隣だと決めてはいけない。 */
+    /** 今の画面は前と重ならない。残してから戻る。 */
     private boolean stepSkipped;
-    /** より短い移動では画面が変わらなかった。次に変わる画面は隣の1区間。 */
-    private boolean stepSawStill;
+    /** 開始と終了のあいだに残している空き。ここが残るあいだは、隣同士ではない。 */
+    private int holeSlot = -1;
+    /** 戻って探すとき、前の画面の直前に挟む位置。 */
+    private int gapAnchor = -1;
+    /** 重ならない画面を残したまま、飛ばした画面を戻って探している。 */
+    private boolean fillingGap;
+    /** 開始まで、区間を飛ばさず戻れた。 */
+    private boolean chainClosed;
+    /** 重ならなかった画面。捨てずに持っておく。 */
+    private Bitmap apartBmp;
+    private int[] apartSlots = new int[0];
+    private int[] apartTops = new int[0];
+    private int[] apartBots = new int[0];
+    /** その画面の直前にあった画面。戻ってここへ着くまで先へ進まない。 */
+    private Bitmap gapPrevBmp;
+    /** 次に読む塊を、この位置の区間として挟む。負なら通常の対応。 */
+    private int forcedAt = -1;
+    private boolean openGapAfter;
     /** 撮影で戻る向き。-1 は開始側、1 は終了側。0 はまだ置かない。 */
     private int captureStep;
     /** 今の画面は、直前の画面と内容が違う。 */
@@ -1952,6 +1966,7 @@ public class ClipService extends AccessibilityService
             sectionPrev = null;
         }
         sectionPrev = null;
+        releaseGap();
         for (Bitmap b : sectionStrips) {
             if (b != null && !b.isRecycled()) b.recycle();
         }
@@ -2519,6 +2534,112 @@ public class ClipService extends AccessibilityService
         return rel != null && (rel.unchanged || (rel.confident && rel.dy >= 0 && rel.dy < 8));
     }
 
+    /** 重ならない画面を残し、飛ばした画面を戻ってから先へ進む。 */
+    private void keepAndReturn(Bitmap earlier, int token) {
+        if (gapPrevBmp != null && gapPrevBmp != sectionPrev && gapPrevBmp != sectionStartBmp
+                && gapPrevBmp != sectionEndBmp && !gapPrevBmp.isRecycled()) {
+            gapPrevBmp.recycle();
+        }
+        gapPrevBmp = sectionPrev == null ? null : sectionPrev.copy(Bitmap.Config.ARGB_8888, false);
+        apartBmp = earlier;
+        openGapAfter = true;
+        forcedAt = frontierAt();
+        filePlannedBlocks(earlier);
+        apartSlots = lastSlots.clone();
+        apartTops = lastTops.clone();
+        apartBots = lastBots.clone();
+        fillingGap = true;
+        int back = Math.max(dp(32), gestureSpan / 2);
+        scrollBy(!openDown, back, () -> acceptOpen(token));
+    }
+
+    /** 戻る途中。前の画面に着いたら、残してある画面を次の区間にして先へ進む。 */
+    private void followGap(Bitmap earlier, int token) {
+        if (gapPrevBmp != null && framesLink(gapPrevBmp, earlier)) {
+            Bitmap next = apartBmp;
+            apartBmp = null;
+            fillingGap = false;
+            gapAnchor = -1;
+            if (gapPrevBmp != null && gapPrevBmp != sectionPrev && gapPrevBmp != sectionStartBmp
+                    && gapPrevBmp != sectionEndBmp && !gapPrevBmp.isRecycled()) {
+                gapPrevBmp.recycle();
+            }
+            gapPrevBmp = null;
+            earlier.recycle();
+            stepFailures = 0;
+            if (apartSlots.length > 0) {
+                lastSlots = apartSlots.clone();
+                lastTops = apartTops.clone();
+                lastBots = apartBots.clone();
+            }
+            if (next != null && onStartScreen(next)) {
+                holdPrev(next);
+                chainClosed = true;
+                closeHole();
+                noteJoined();
+                if (!blockRangeFilled()) abandonSection(token);
+                else deliverBlockRange(token);
+                return;
+            }
+            if (next != null) holdPrev(next);
+            stepOpen(token);
+            return;
+        }
+        if (apartBmp != null && framesLink(apartBmp, earlier)) {
+            earlier.recycle();
+            int back = Math.min(Math.max(1, rangeScreenH) * 70 / 100, Math.max(dp(48), gestureSpan));
+            scrollBy(!openDown, back, () -> acceptOpen(token));
+            return;
+        }
+        if (sectionSteps >= stepBudget) {
+            earlier.recycle();
+            abandonSection(token);
+            return;
+        }
+        sectionSteps++;
+        if (gapAnchor >= 0) {
+            forcedAt = gapAnchor;
+            captureMoved = false;
+            filePlannedBlocks(earlier);
+        }
+        earlier.recycle();
+        scrollBy(!openDown, Math.max(dp(32), gestureSpan / 2), () -> acceptOpen(token));
+    }
+
+    private void finishAtStart(Bitmap earlier, int token) {
+        chainClosed = true;
+        closeHole();
+        noteJoined();
+        if (!blockRangeFilled()) {
+            earlier.recycle();
+            abandonSection(token);
+            return;
+        }
+        deliverBlockRange(token);
+        if (earlier != sectionStartBmp && earlier != sectionEndBmp && earlier != sectionPrev) earlier.recycle();
+    }
+
+    private int frontierAt() {
+        if (lastSlots.length == 0) return Math.max(0, holeSlot + 1);
+        if (captureStep > 0) return lastSlots[lastSlots.length - 1] + 1;
+        return lastSlots[0];
+    }
+
+    private void releaseGap() {
+        if (apartBmp != null && apartBmp != sectionPrev && apartBmp != sectionStartBmp
+                && apartBmp != sectionEndBmp && !apartBmp.isRecycled()) {
+            apartBmp.recycle();
+        }
+        apartBmp = null;
+        if (gapPrevBmp != null && gapPrevBmp != sectionPrev && gapPrevBmp != sectionStartBmp
+                && gapPrevBmp != sectionEndBmp && !gapPrevBmp.isRecycled()) {
+            gapPrevBmp.recycle();
+        }
+        gapPrevBmp = null;
+        fillingGap = false;
+        gapAnchor = -1;
+    }
+
     /** 前の画面と、画素が重なっている。 */
     private boolean framesLink(Bitmap prev, Bitmap next) {
         if (prev == null || next == null) return false;
@@ -2583,7 +2704,15 @@ public class ClipService extends AccessibilityService
         ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
         int n = Math.min(map.tops.length, Math.min(map.bottoms.length, map.keys.length));
         int[] slots;
-        if (onStartScreen(frame) && startSlots.length == n) {
+        if (forcedAt >= 0) {
+            int at = forcedAt;
+            forcedAt = -1;
+            slots = insertRun(at, map.keys, n, map.tops, map.bottoms);
+            if (openGapAfter) {
+                gapAnchor = at + n;
+                openGapAfter = false;
+            }
+        } else if (onStartScreen(frame) && startSlots.length == n && !fillingGap) {
             slots = startSlots;
         } else if (captureMoved && sectionPrev != null && !onStartScreen(frame)) {
             slots = assignMoved(frame, map, n);
@@ -2689,7 +2818,7 @@ public class ClipService extends AccessibilityService
     }
 
     private boolean blockRangeFilled() {
-        if (!rangeJoined) return false;
+        if (holeSlot >= 0 || !rangeJoined) return false;
         if (blockShots == null || startBlock < 0 || endBlock < 0) return false;
         int lo = Math.min(startBlock, endBlock);
         int hi = Math.max(startBlock, endBlock);
@@ -2865,15 +2994,9 @@ public class ClipService extends AccessibilityService
         StitchMath.Shift rel = SectionPages.shift(sectionPrev, frame, band[0], band[1]);
         boolean overlap = rel != null && (rel.unchanged || rel.confident || StitchMath.usableJoin(rel));
         if (!overlap) {
-            if (!stepSawStill) {
-                stepSkipped = true;
-                return null;
-            }
-            stepSawStill = false;
-            int at = captureStep > 0 ? lastSlots[lastSlots.length - 1] + 1 : lastSlots[0];
-            int[] slots = insertRun(at, map.keys, n, map.tops, map.bottoms);
-            if (slots[0] >= 0) bridges += n;
-            return slots;
+            // 呼び出し側が、この画面を残してから戻る。ここでは捨てない。
+            stepSkipped = true;
+            return null;
         }
         int dy = rel.unchanged ? 0 : rel.dy * Math.max(1, rangeScreenH) / Math.max(1, frame.getHeight());
         int[] forward = matchShifted(map.tops, map.bottoms, n, dy, 64);
@@ -2992,7 +3115,6 @@ public class ClipService extends AccessibilityService
             for (int s = 0; s < slots.length; s++) if (slots[s] >= at) slots[s]++;
             slots[i] = slot;
             at++;
-            bridges++;
         }
     }
 
@@ -3232,7 +3354,54 @@ public class ClipService extends AccessibilityService
         }
         if (startBlock >= at) startBlock++;
         if (endBlock >= at) endBlock++;
+        if (holeSlot >= at) holeSlot++;
+        if (gapAnchor >= at) gapAnchor++;
+        for (int i = 0; i < lastSlots.length; i++) if (lastSlots[i] >= at) lastSlots[i]++;
+        for (int i = 0; i < apartSlots.length; i++) if (apartSlots[i] >= at) apartSlots[i]++;
         return at;
+    }
+
+    /** 開始と終了のあいだに残した空きを消す。そろったときだけ。 */
+    private void closeHole() {
+        if (holeSlot < 0 || holeSlot >= planKeys.length) {
+            holeSlot = -1;
+            return;
+        }
+        int at = holeSlot;
+        int n = planKeys.length;
+        String[] keys = new String[n - 1];
+        System.arraycopy(planKeys, 0, keys, 0, at);
+        System.arraycopy(planKeys, at + 1, keys, at, n - at - 1);
+        planKeys = keys;
+        if (plannedHeights != null && plannedHeights.length == n) {
+            int[] heights = new int[n - 1];
+            System.arraycopy(plannedHeights, 0, heights, 0, at);
+            System.arraycopy(plannedHeights, at + 1, heights, at, n - at - 1);
+            plannedHeights = heights;
+        }
+        if (blockShots != null && blockShots.length == n) {
+            if (blockShots[at] != null && !blockShots[at].isRecycled()) blockShots[at].recycle();
+            Bitmap[] shots = new Bitmap[n - 1];
+            boolean[] top = new boolean[n - 1];
+            boolean[] bot = new boolean[n - 1];
+            boolean[] gap = new boolean[n - 1];
+            System.arraycopy(blockShots, 0, shots, 0, at);
+            System.arraycopy(blockShots, at + 1, shots, at, n - at - 1);
+            System.arraycopy(blockSeenTop, 0, top, 0, at);
+            System.arraycopy(blockSeenTop, at + 1, top, at, n - at - 1);
+            System.arraycopy(blockSeenBot, 0, bot, 0, at);
+            System.arraycopy(blockSeenBot, at + 1, bot, at, n - at - 1);
+            System.arraycopy(blockGap, 0, gap, 0, at);
+            System.arraycopy(blockGap, at + 1, gap, at, n - at - 1);
+            blockShots = shots;
+            blockSeenTop = top;
+            blockSeenBot = bot;
+            blockGap = gap;
+        }
+        if (startBlock > at) startBlock--;
+        if (endBlock > at) endBlock--;
+        for (int i = 0; i < lastSlots.length; i++) if (lastSlots[i] > at) lastSlots[i]--;
+        holeSlot = -1;
     }
 
     private static int blockIndex(int[] tops, int[] bots, int y) {
@@ -3504,13 +3673,19 @@ public class ClipService extends AccessibilityService
         if (pendingIndex < 0 || pendingIndex >= slots.length || slots[pendingIndex] < 0) return;
         endBlock = slots[pendingIndex];
         endKey = endBlock < planKeys.length ? planKeys[endBlock] : null;
+        if (sectionStartBmp != null && sectionEndBmp != null
+                && pictureMoved(sectionStartBmp, sectionEndBmp)) {
+            int low = slots[0];
+            for (int slot : slots) if (slot >= 0 && slot < low) low = slot;
+            holeSlot = insertSection(low, null);
+        }
     }
 
-    /** 開始と終了の画像が重なるか、あいだの区間を1つずつ挟んだか。 */
+    /** 開始と終了が重なるか、戻る途中の区間が抜けずに開始へ着いたか。 */
     private void noteJoined() {
         boolean meet = sectionStartBmp != null && sectionEndBmp != null
                 && !pictureMoved(sectionStartBmp, sectionEndBmp);
-        rangeJoined = meet || bridges > 0;
+        rangeJoined = meet || (chainClosed && holeSlot < 0);
     }
 
     /**
@@ -3528,9 +3703,12 @@ public class ClipService extends AccessibilityService
         pageStep = openDown ? 1 : -1;
         // 戻る向き。終了が下なら上へ戻るので -1。通知の距離は使わない。
         captureStep = openDown ? 1 : -1;
-        bridges = 0;
+        holeSlot = -1;
+        gapAnchor = -1;
+        fillingGap = false;
+        chainClosed = false;
+        releaseGap();
         stepSkipped = false;
-        stepSawStill = false;
         noteJoined();
         rememberShotPlan();
         if (pendingEnd) commitPendingEnd();
@@ -3576,6 +3754,9 @@ public class ClipService extends AccessibilityService
         StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, sectionPrev, band[0], band[1]);
         if (rel != null && (rel.unchanged || (rel.confident && rel.dy >= 0 && rel.dy < 8))) {
             if (blockShots != null) {
+                if (holeSlot >= 0 && !chainClosed) return;
+                chainClosed = true;
+                closeHole();
                 noteJoined();
                 filePlannedBlocks(sectionPrev);
                 if (!blockRangeFilled()) {
@@ -3607,23 +3788,13 @@ public class ClipService extends AccessibilityService
             return;
         }
         if (blockShots != null) {
-            captureMoved = pictureMoved(sectionPrev, earlier);
-            if (!captureMoved) stepSawStill = true;
-            filePlannedBlocks(earlier);
-            captureMoved = false;
-            if (stepSkipped) {
-                stepSkipped = false;
-                earlier.recycle();
-                gestureSpan = Math.max(dp(24), gestureSpan * 2 / 3);
-                stepFailures++;
-                if (stepFailures >= 8) abandonSection(token);
-                else stepOpen(token);
+            if (fillingGap) {
+                followGap(earlier, token);
                 return;
             }
-            if (!pictureMoved(sectionPrev, earlier)) {
-                stepSawStill = true;
+            captureMoved = pictureMoved(sectionPrev, earlier);
+            if (!captureMoved) {
                 earlier.recycle();
-                gestureSpan = Math.min(Math.max(1, rangeScreenH) * 35 / 100, gestureSpan + dp(16));
                 stepFailures++;
                 if (stepFailures >= 8) {
                     if (openUnverified && !openFlipped) turnOpenAround(token);
@@ -3633,25 +3804,16 @@ public class ClipService extends AccessibilityService
                 }
                 return;
             }
+            filePlannedBlocks(earlier);
+            captureMoved = false;
+            if (stepSkipped || !framesLink(sectionPrev, earlier)) {
+                stepSkipped = false;
+                keepAndReturn(earlier, token);
+                return;
+            }
             stepFailures = 0;
-            stepSawStill = false;
             if (onStartScreen(earlier)) {
-                if (!framesLink(sectionPrev, earlier)) {
-                    earlier.recycle();
-                    gestureSpan = Math.max(dp(24), gestureSpan * 2 / 3);
-                    stepFailures++;
-                    if (stepFailures >= 8) abandonSection(token);
-                    else stepOpen(token);
-                    return;
-                }
-                noteJoined();
-                if (!blockRangeFilled()) {
-                    earlier.recycle();
-                    abandonSection(token);
-                    return;
-                }
-                deliverBlockRange(token);
-                if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
+                finishAtStart(earlier, token);
                 return;
             }
             holdPrev(earlier);
@@ -3715,9 +3877,12 @@ public class ClipService extends AccessibilityService
         coverDown = openDown;
         pageStep = openDown ? 1 : -1;
         captureStep = openDown ? 1 : -1;
-        bridges = 0;
+        holeSlot = -1;
+        gapAnchor = -1;
+        fillingGap = false;
+        chainClosed = false;
+        releaseGap();
         stepSkipped = false;
-        stepSawStill = false;
         restoreShotPlan();
         if (pendingEnd) commitPendingEnd();
         noteJoined();
