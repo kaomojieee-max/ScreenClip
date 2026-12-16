@@ -21,6 +21,11 @@ final class RangeSpan {
         return new int[]{top, bottom};
     }
 
+    /** 同じ画面の2点は、スクロール扱いでもコマが2枚未満なら1枚を切る。 */
+    static boolean useSingleCrop(boolean scrolled, int frameCount) {
+        return !scrolled || frameCount < 2;
+    }
+
     /** この移動量ならタップ。それより大きければスクロール。 */
     static boolean isTap(float dx, float dy, float slopPx) {
         return dx * dx + dy * dy <= slopPx * slopPx;

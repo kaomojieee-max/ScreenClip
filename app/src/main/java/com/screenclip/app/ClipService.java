@@ -115,6 +115,7 @@ public class ClipService extends AccessibilityService
     private int concealToken;
     private int previewToken;
     private int shotTries;
+    private float savedButtonAlpha = 1f;
     private static final long MARK_PREVIEW_MS = 700;
     private static final long START_SEEN_MS = 450;
     private long lastRangeShot;
@@ -151,11 +152,6 @@ public class ClipService extends AccessibilityService
             if (!p.equals(getPackageName()) && !p.equals("com.android.systemui")) {
                 lastForegroundPkg = p;
             }
-        } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && rangePhase == RANGE_END) {
-            rangeScrolled = true;
-            if (marks != null) marks.setStartAbove(true);
-            wantScrollFrame = true;
-            pumpRangeShots();
         }
     }
 
@@ -820,11 +816,6 @@ public class ClipService extends AccessibilityService
             if (marks != null) marks.setStart(y);
             setRangePhase(RANGE_END);
             toast(getString(R.string.toast_range_tap_end));
-            final int token = ++previewToken;
-            main.postDelayed(() -> {
-                if (token != previewToken || !rangeMode || rangeEndY >= 0) return;
-                captureRangeFrame(false);
-            }, START_SEEN_MS);
             return;
         }
         if (rangePhase == RANGE_END) {
@@ -994,18 +985,21 @@ public class ClipService extends AccessibilityService
         }, HIDE_DELAY_MS);
     }
 
-    /** 線・ラベル・ボタンを消す。タッチ用の窓は外さない。 */
+    /** 線・ラベル・ボタンの絵だけ消す。窓は残し、タッチもフラグも変えない。 */
     private void concealVisuals() {
-        if (marks != null) marks.setVisibility(View.INVISIBLE);
-        if (markLabel != null) markLabel.setVisibility(View.INVISIBLE);
-        setButtonShown(false);
+        if (marks != null) marks.setAlpha(0f);
+        if (markLabel != null) markLabel.setAlpha(0f);
+        if (button != null) {
+            savedButtonAlpha = button.getAlpha();
+            button.setAlpha(0f);
+        }
     }
 
     private void revealVisuals() {
         if (!rangeMode) return;
-        if (marks != null) marks.setVisibility(View.VISIBLE);
-        if (markLabel != null) markLabel.setVisibility(View.VISIBLE);
-        setButtonShown(true);
+        if (marks != null) marks.setAlpha(1f);
+        if (markLabel != null) markLabel.setAlpha(1f);
+        if (button != null) button.setAlpha(savedButtonAlpha > 0f ? savedButtonAlpha : 1f);
     }
 
     private void takeRangeShot(boolean required, int gen) {
@@ -1057,7 +1051,7 @@ public class ClipService extends AccessibilityService
         if (saved != null && rangeMode) rangeFrames.add(saved);
         else if (saved != null) //noinspection ResultOfMethodCallIgnored
             saved.delete();
-        if (queuedScroll) {
+        if (queuedScroll && !(required && saved != null)) {
             queuedScroll = false;
             revealEndAfterShot = false;
             previewToken++;
@@ -1067,6 +1061,7 @@ public class ClipService extends AccessibilityService
             replayScroll(queuedX0, queuedY0, queuedX1, queuedY1, queuedDur);
             return;
         }
+        queuedScroll = false;
         if (revealEndAfterShot) {
             revealEndAfterShot = false;
             revealVisuals();
@@ -1092,14 +1087,22 @@ public class ClipService extends AccessibilityService
         pumpRangeShots();
     }
 
+    /** 失敗しても ✕ にはしない。線を戻して、終了位置からやり直せる。 */
+    private void rangeRetry(String message) {
+        stitching = false;
+        busy = false;
+        rangeShotBusy = false;
+        if (!rangeMode) rangeMode = true;
+        rangePhase = RANGE_END;
+        setStatus(ButtonAppearance.STATUS_IDLE);
+        revealVisuals();
+        attachMarkLayer();
+        toast(message);
+    }
+
     private void finishRange() {
         if (stitching) return;
         stitching = true;
-        rangeMode = false;
-        busy = true;
-        hideMarkLayer();
-        setButtonShown(true);
-        setStatus(ButtonAppearance.STATUS_WORKING);
         toast(getString(R.string.toast_range_stitching));
         final java.util.ArrayList<File> frames = new java.util.ArrayList<>(rangeFrames);
         rangeFrames.clear();
@@ -1118,10 +1121,7 @@ public class ClipService extends AccessibilityService
             try {
                 bmp = buildRangeBitmap(frames, startY, endY, screenH, scrolled);
                 if (bmp == null) {
-                    main.post(() -> {
-                        toast(getString(R.string.toast_range_empty));
-                        showOutcome(false);
-                    });
+                    main.post(() -> rangeRetry(getString(R.string.toast_range_empty)));
                     return;
                 }
                 file = writePng(bmp);
@@ -1132,19 +1132,23 @@ public class ClipService extends AccessibilityService
                 for (File f : frames) //noinspection ResultOfMethodCallIgnored
                     f.delete();
             }
-            if (gen != rangeGen && !stitching) {
-                main.post(() -> showOutcome(false));
-                return;
-            }
             if (file == null) {
-                main.post(() -> {
-                    toast(getString(R.string.toast_range_empty));
-                    showOutcome(false);
-                });
+                main.post(() -> rangeRetry(getString(R.string.toast_range_empty)));
                 return;
             }
             File out = file;
-            main.post(() -> afterSaved(out, pkg));
+            main.post(() -> {
+                if (gen != rangeGen) {
+                    rangeRetry(getString(R.string.toast_range_empty));
+                    return;
+                }
+                rangeMode = false;
+                busy = true;
+                hideMarkLayer();
+                setButtonShown(true);
+                setStatus(ButtonAppearance.STATUS_WORKING);
+                afterSaved(out, pkg);
+            });
         });
     }
 
@@ -1161,9 +1165,8 @@ public class ClipService extends AccessibilityService
             int frameH = last.getHeight();
             int sy = scaleY(startY, screenH, frameH);
             int ey = scaleY(endY, screenH, frameH);
-            if (!scrolled || bitmaps.size() == 1) {
-                int top = scrolled ? 0 : sy;
-                int[] rows = RangeSpan.rows(frameH, frameH, top, ey, false);
+            if (RangeSpan.useSingleCrop(scrolled, bitmaps.size())) {
+                int[] rows = RangeSpan.rows(frameH, frameH, sy, ey, false);
                 return crop(last, rows[0], rows[1]);
             }
             int w = bitmaps.get(0).getWidth();
@@ -1286,9 +1289,12 @@ public class ClipService extends AccessibilityService
         }
     }
 
-    /** 指を動かした操作は位置の確定にしない。窓を外してから同じ動きをページへ渡す。 */
+    /**
+     * 指を動かした操作は位置の確定にしない。窓は外さず、ページのスクロール操作だけ渡す。
+     * 撮影中なら、その撮影が終わってから同じ動きを渡す。
+     */
     private void replayScroll(float x0, float y0, float x1, float y1, long durationMs) {
-        if (rangeShotBusy) {
+        if (rangeShotBusy || stitching) {
             queuedScroll = true;
             queuedX0 = x0;
             queuedY0 = y0;
@@ -1304,37 +1310,18 @@ public class ClipService extends AccessibilityService
             if (marks != null) marks.clearEnd();
             toast(getString(R.string.toast_range_tap_end));
         }
-        detachMarkLayer();
-        Path path = new Path();
-        path.moveTo(x0, y0);
-        path.lineTo(x1, y1);
-        long dur = Math.max(80L, Math.min(durationMs, 1200L));
-        GestureDescription gesture = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, dur))
-                .build();
-        boolean started = dispatchGesture(gesture, new GestureResultCallback() {
-            @Override
-            public void onCompleted(GestureDescription gestureDescription) {
-                restoreMarkTouch();
-            }
-
-            @Override
-            public void onCancelled(GestureDescription gestureDescription) {
-                scrollByNode(y1 < y0);
-                restoreMarkTouch();
-            }
-        }, null);
-        if (!started) {
-            scrollByNode(y1 < y0);
-            restoreMarkTouch();
-        }
+        boolean forward = y1 < y0;
+        int steps = Math.max(1, Math.min(4, Math.round(Math.abs(y1 - y0) / Math.max(1, dp(72)))));
+        boolean moved = false;
+        for (int i = 0; i < steps; i++) moved |= scrollByNode(forward);
+        if (!moved) toast(getString(R.string.toast_range_no_scroll));
     }
 
-    private void scrollByNode(boolean forward) {
+    private boolean scrollByNode(boolean forward) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         AccessibilityNodeInfo node = findScrollable(root, 0);
-        if (node == null) return;
-        node.performAction(forward
+        if (node == null) return false;
+        return node.performAction(forward
                 ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                 : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
     }

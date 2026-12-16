@@ -12,6 +12,9 @@ public class RangeSpanTest {
         expect(RangeSpan.isTap(3, 4, 8), "small move is a tap");
         expect(!RangeSpan.isTap(30, 0, 20), "drag is not a tap");
         expect(RangeSpan.tapSlopPx(8, 20) == 20, "slop floor");
+        expect(RangeSpan.useSingleCrop(false, 3), "same screen ignores extra frames");
+        expect(RangeSpan.useSingleCrop(true, 1), "one frame stays a crop");
+        expect(!RangeSpan.useSingleCrop(true, 2), "two scrolled frames can stitch");
         System.out.println("RangeSpanTest ok");
     }
 
