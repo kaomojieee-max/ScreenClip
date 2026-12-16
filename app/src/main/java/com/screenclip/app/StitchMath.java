@@ -245,7 +245,7 @@ final class StitchMath {
         int step = Math.max(1, (x1 - x0) / 24);
         int checked = 0;
         boolean allAbsent = true;
-        for (int top = Math.max(4, h / 10); top + band < h - 4; top += Math.max(band, h / 10)) {
+        for (int top = 2; top + band < h - 4; top += Math.max(band, h / 12)) {
             if (top + band >= h - 1) continue;
             double spread = contrast(next, w, top, band, x0, x1, step);
             if (spread < 14) continue;

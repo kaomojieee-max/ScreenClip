@@ -137,8 +137,10 @@ public class ClipService extends AccessibilityService
     private int[] plannedSections = new int[0];
     private int[] contentTops = new int[0];
     private int[] contentBottoms = new int[0];
+    private int contentPlanPage = -1;
     private int pageStep;
     private int pageHeld = -1;
+    private int pagePixelsSaved;
     private boolean pageLowerIsEnd;
     private int[] pageRoute = new int[0];
     private int routePos;
@@ -1041,6 +1043,7 @@ public class ClipService extends AccessibilityService
         contentTops = blocks.tops;
         contentBottoms = blocks.bottoms;
         ContentSections.Mark mark = ContentSections.mark(getRootInActiveWindow(), rangeScreenH);
+        contentPlanPage = mark.kind == SectionGrid.PAGE ? mark.current : -1;
         sectionPlanMin = mark.min;
         sectionPlanMax = mark.max;
         if (mark.kind == SectionGrid.PAGE && mark.max > mark.min) {
@@ -1053,7 +1056,6 @@ public class ClipService extends AccessibilityService
             plannedSections = new int[0];
             sectionPlanKind = SectionGrid.NONE;
         }
-        if (blocks.blocks > 1) return getString(R.string.toast_range_blocks, blocks.blocks);
         return getString(R.string.toast_range_tap_start);
     }
 
@@ -1935,7 +1937,11 @@ public class ClipService extends AccessibilityService
                 return;
             }
             if (!stillEnd) pageLowerIsEnd = false;
-            if (index != pageHeld && routePos > 0) routePos--;
+            pagePixelsSaved += edge.dy;
+            if (index != pageHeld) {
+                if (routePos > 0) routePos--;
+                pagePixelsSaved = 0;
+            }
             pageHeld = index;
             holdPrev(earlier);
             stepFailures = 0;
@@ -1943,10 +1949,11 @@ public class ClipService extends AccessibilityService
             stepPage(token);
             return;
         }
-        if (edge.apart && Math.abs(jumped) == 1) {
+        if (edge.apart && Math.abs(jumped) == 1 && pagePixelsSaved == 0) {
             boolean prepend = pageStep <= 0;
             commitSeparatedPage(sectionPrev, pageLowerIsEnd, prepend);
             pageLowerIsEnd = false;
+            pagePixelsSaved = 0;
             if (index == scrollAtStart && tryFinishAtStart(token, earlier, false)) {
                 if (earlier != sectionStartBmp && earlier != sectionEndBmp) earlier.recycle();
                 return;
@@ -1977,12 +1984,21 @@ public class ClipService extends AccessibilityService
     }
 
     private int[] contentWindowOn(int frameH) {
-        if (contentTops.length == 0 || rangeScreenH <= 0) return new int[]{0, frameH};
-        int[] tops = new int[contentTops.length];
-        int[] bots = new int[contentBottoms.length];
-        for (int i = 0; i < tops.length; i++) tops[i] = contentTops[i] * frameH / rangeScreenH;
-        for (int i = 0; i < bots.length; i++) bots[i] = contentBottoms[i] * frameH / rangeScreenH;
-        int[] window = SectionSpan.contentWindow(frameH, tops, bots);
+        if (rangeScreenH <= 0) return new int[]{0, frameH};
+        int[] tops = contentTops;
+        int[] bots = contentBottoms;
+        if (pageHeld != contentPlanPage) {
+            android.graphics.Rect bounds = screenBounds();
+            ContentSections.Map map = ContentSections.read(getRootInActiveWindow(), bounds.width(), rangeScreenH);
+            tops = map.tops;
+            bots = map.bottoms;
+        }
+        if (tops.length == 0) return new int[]{0, frameH};
+        int[] scaledTop = new int[tops.length];
+        int[] scaledBot = new int[bots.length];
+        for (int i = 0; i < scaledTop.length; i++) scaledTop[i] = tops[i] * frameH / rangeScreenH;
+        for (int i = 0; i < scaledBot.length; i++) scaledBot[i] = bots[i] * frameH / rangeScreenH;
+        int[] window = SectionSpan.contentWindow(frameH, scaledTop, scaledBot);
         return window == null ? new int[]{0, frameH} : window;
     }
 
@@ -2026,11 +2042,13 @@ public class ClipService extends AccessibilityService
                 return true;
             }
         }
-        int[] rows = SectionSpan.joinedRows(h, rel.dy, true, lowerIsEnd ? frameEndY(h) : h, lowerIsEnd);
-        if (rows != null && rows[1] > rows[0]) {
-            Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
-            if (lowerIsEnd || coverDown) sectionStrips.add(crop);
-            else sectionStrips.add(0, crop);
+        if (!coverDown) {
+            int[] rows = SectionSpan.joinedRows(h, rel.dy, true, lowerIsEnd ? frameEndY(h) : h, lowerIsEnd);
+            if (rows != null && rows[1] > rows[0]) {
+                Bitmap crop = SectionPages.crop(frame, rows[0], rows[1]);
+                if (lowerIsEnd) sectionStrips.add(crop);
+                else sectionStrips.add(0, crop);
+            }
         }
         if (coverDown) appendStartCap();
         deliverSectionImage(token, false);
