@@ -58,7 +58,9 @@
     <string name="range_hint_start">開始位置をタップ</string>
     <string name="range_hint_end">終了位置をタップ（指を動かすとスクロール）</string>
     <string name="toast_range_stitching">画像をつないでいます</string>
-    <string name="toast_range_empty">まだ1枚も撮れていません</string>
+    <string name="toast_range_empty">範囲の画像を作れませんでした</string>
+    <string name="toast_range_shot_fail">範囲の画像を撮れませんでした（%1$d）。終了位置をもう一度タップしてください</string>
+    <string name="toast_range_partial">スクロールの途中を撮りきれなかったので、終了位置の画面だけ切り出します</string>
     <string name="toast_range_cut_empty">画面を切り替えたときに収録が止まり、画像が残りませんでした。範囲撮影の許可は「画面全体」にしてください</string>
     <string name="toast_range_limit">長くなりすぎたので、タップするとここまでを送ります</string>
 
