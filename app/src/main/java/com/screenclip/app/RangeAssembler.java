@@ -2,6 +2,7 @@ package com.screenclip.app;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Rect;
 
 import java.io.File;
@@ -99,14 +100,25 @@ final class RangeAssembler {
             int[] px = new int[w * h];
             bmp.getPixels(px, 0, w, 0, 0, w, h);
             bmp.recycle();
-            tape.add(px, w, h, shot.clean, 0, 0);
+            int line = scale(startY, screenH, h);
+            int bandTop = line < 0 ? 0 : Math.max(0, line - 8);
+            int bandBot = line < 0 ? 0 : Math.min(h, line + 8);
+            tape.add(px, w, h, shot.clean, bandTop, bandBot);
         }
         if (!tape.started()) return new Built(null, false, false, 0);
         int fh = tape.frameH();
         int ph = tape.panoramaHeight();
         boolean grew = ph > fh + 8;
-        // スクロール済みなら、先頭コマから伸びていない画像は捨てる。最後の画面を切らない。
-        if (tape.hasGap() || (scrolled && (!grew || tape.frames() < 2))) {
+        // 先頭コマは開始タップのページ。伸びたパノラマは、途中の1枚が外れてもそこから切らない。
+        // スクロールしたのに先頭から伸びていないときだけ、最後の画面へ開始を移さず作り直す。
+        if (scrolled && !grew) {
+            if (tape.frames() >= 2) {
+                Built stacked = stackFromStart(shots, startY, endY, screenH, haveEnd);
+                if (stacked.bitmap != null) return stacked;
+            }
+            return new Built(null, true, tape.capped(), tape.frames());
+        }
+        if (tape.hasGap() && !grew) {
             return new Built(null, true, tape.capped(), tape.frames());
         }
         int sy = scale(startY, screenH, fh);
@@ -150,6 +162,88 @@ final class RangeAssembler {
         buf.rewind();
         bmp.copyPixelsFromBuffer(buf);
         return bmp;
+    }
+
+    /**
+     * 位置合わせができなくても、先頭は開始タップのページのまま、
+     * そのあとのコマを順に足して1枚にする。最後の画面だけにはしない。
+     */
+    private static Built stackFromStart(List<Shot> shots, int startY, int endY,
+                                        int screenH, boolean haveEnd) {
+        Bitmap head = null;
+        java.util.ArrayList<Bitmap> parts = new java.util.ArrayList<>();
+        int w = 0;
+        int h = 0;
+        int count = 0;
+        boolean capped = false;
+        try {
+            for (Shot shot : shots) {
+                if (shot == null || shot.file == null || !shot.file.isFile()) continue;
+                Bitmap bmp = BitmapFactory.decodeFile(shot.file.getAbsolutePath());
+                if (bmp == null) continue;
+                count++;
+                if (head == null) {
+                    w = bmp.getWidth();
+                    h = bmp.getHeight();
+                    int sy = Math.max(0, Math.min(scale(startY, screenH, h), Math.max(0, h - 2)));
+                    int rows = Math.max(1, h - sy);
+                    head = Bitmap.createBitmap(bmp, 0, sy, w, rows);
+                    if (head != bmp) bmp.recycle();
+                    continue;
+                }
+                if (bmp.getWidth() != w || bmp.getHeight() != h) {
+                    Bitmap scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
+                    if (scaled != bmp) bmp.recycle();
+                    bmp = scaled;
+                }
+                int top = h / 2;
+                Bitmap slice = Bitmap.createBitmap(bmp, 0, top, w, h - top);
+                if (slice != bmp) bmp.recycle();
+                parts.add(slice);
+                int used = head.getHeight();
+                for (Bitmap part : parts) used += part.getHeight();
+                if (used > 12000) {
+                    capped = true;
+                    break;
+                }
+            }
+            if (head == null) return new Built(null, true, false, count);
+            if (haveEnd && !parts.isEmpty() && h > 0) {
+                Bitmap last = parts.remove(parts.size() - 1);
+                int ey = scale(endY, screenH, h);
+                int keep = ey - h / 2;
+                if (keep < 8) keep = Math.min(last.getHeight(), 8);
+                else keep = Math.min(keep, last.getHeight());
+                Bitmap cut = keep >= last.getHeight()
+                        ? last
+                        : Bitmap.createBitmap(last, 0, 0, last.getWidth(), keep);
+                if (cut != last) last.recycle();
+                parts.add(cut);
+            }
+            int total = head.getHeight();
+            for (Bitmap part : parts) total += part.getHeight();
+            Bitmap out = Bitmap.createBitmap(w, total, Bitmap.Config.RGB_565);
+            Canvas canvas = new Canvas(out);
+            int y = 0;
+            canvas.drawBitmap(head, 0, y, null);
+            y += head.getHeight();
+            head.recycle();
+            head = null;
+            for (Bitmap part : parts) {
+                canvas.drawBitmap(part, 0, y, null);
+                y += part.getHeight();
+                part.recycle();
+            }
+            parts.clear();
+            return new Built(out, false, capped, count);
+        } catch (OutOfMemoryError e) {
+            return new Built(null, false, true, count);
+        } finally {
+            if (head != null && !head.isRecycled()) head.recycle();
+            for (Bitmap part : parts) {
+                if (part != null && !part.isRecycled()) part.recycle();
+            }
+        }
     }
 
     private static int scale(int screenY, int screenH, int frameH) {
