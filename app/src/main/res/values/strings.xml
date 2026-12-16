@@ -53,8 +53,12 @@
     <string name="toast_view_only_page">開いたページは閲覧専用でした。画像はコピーしてあります。自分のチャットのURLを貼り直してください</string>
     <string name="dismiss_desc">ここにドロップすると終了</string>
     <string name="toast_range_start">範囲の開始位置をタップしてください</string>
-    <string name="toast_range_tap_start">画面の高さで区切りました。開始位置をタップしてください</string>
-    <string name="toast_range_sections">区切りはすぐ終わりました。開始から終了まで、画面ごとに撮ります</string>
+    <string name="toast_range_tap_start">開始位置をタップしてください</string>
+    <string name="toast_range_pages">スクロール全体をおよそ%1$d区間と把握しました。開始位置をタップしてください</string>
+    <string name="toast_range_blocks">今の画面の内容を%1$d個の範囲に分けました。開始位置をタップしてください</string>
+    <string name="toast_range_region">スクロールする範囲を把握しました。開始位置をタップしてください</string>
+    <string name="toast_range_incomplete">開始から終了までを一続きで撮れなかったので、画像は保存していません</string>
+    <string name="toast_range_sections">開始から終了まで、区切った範囲を順に撮っています</string>
     <string name="toast_range_tap_end">終了位置をタップしてください</string>
     <string name="toast_range_scroll_free">指でいつも通りスクロールしてください。終わったらボタンを1回タップし、終了位置をタップします。開始に指定したページは、スクロールしても画像の先頭のままです</string>
     <string name="toast_range_arm_end">終了位置をタップしてください</string>

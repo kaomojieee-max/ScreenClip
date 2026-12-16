@@ -993,7 +993,16 @@ public class ClipService extends AccessibilityService
         showMarkLayer(true);
         setButtonShown(true);
         setRangePhase(RANGE_START);
-        toast(getString(R.string.toast_range_tap_start));
+        toast(sectionReadyMessage());
+    }
+
+    /** 選択の前に、見えている内容とスクロール範囲を一度だけ読む。ページは動かさない。 */
+    private String sectionReadyMessage() {
+        ContentSections.Map map = ContentSections.read(getRootInActiveWindow(),
+                screenBounds().width(), rangeScreenH);
+        if (map.scrollPages > 1) return getString(R.string.toast_range_pages, map.scrollPages);
+        if (map.blocks > 1) return getString(R.string.toast_range_blocks, map.blocks);
+        return getString(R.string.toast_range_region);
     }
 
     private static Bitmap bitmapFromHardware(HardwareBuffer hb, ColorSpace cs) {
@@ -1684,8 +1693,12 @@ public class ClipService extends AccessibilityService
             if (token != sectionToken || !rangeMode) return;
             sectionEndBmp = ProjectionService.copyHeld();
             sectionEndSig = sectionEndBmp == null ? null : ProjectionService.contentSignature(sectionEndBmp);
-            if (sectionStartBmp == null || !rangeScrolled
-                    || ProjectionService.samePage(sectionStartSig, sectionEndSig)) {
+            if (sectionStartBmp == null) {
+                abandonSection(token);
+                return;
+            }
+            // スクロールしたなら、見た目が似ていても1画面の切り抜きにしない。
+            if (!rangeScrolled) {
                 deliverSectionImage(token, true);
                 return;
             }
@@ -1702,7 +1715,7 @@ public class ClipService extends AccessibilityService
         Bitmap live = ProjectionService.copyHeld();
         if (live == null || sectionStartBmp == null) {
             if (live != null) live.recycle();
-            deliverSectionImage(token, false);
+            abandonSection(token);
             return;
         }
         sectionStartBmp = fitBitmap(sectionStartBmp, live.getWidth(), live.getHeight());
@@ -1729,7 +1742,7 @@ public class ClipService extends AccessibilityService
         }
         live.recycle();
         if (sectionSteps >= 60) {
-            deliverSectionImage(token, false);
+            abandonSection(token);
             return;
         }
         sectionSteps++;
@@ -1753,7 +1766,7 @@ public class ClipService extends AccessibilityService
     private void stepForward(int token) {
         if (token != sectionToken || !rangeMode) return;
         if (sectionSteps >= 60 || sectionPrev == null) {
-            deliverSectionImage(token, false);
+            abandonSection(token);
             return;
         }
         int tried = gestureSpan;
@@ -1762,7 +1775,7 @@ public class ClipService extends AccessibilityService
             Bitmap next = ProjectionService.copyHeld();
             if (next == null || sectionPrev == null) {
                 if (next != null) next.recycle();
-                deliverSectionImage(token, false);
+                abandonSection(token);
                 return;
             }
             StitchMath.Shift shift = SectionPages.shift(sectionPrev, next, 0, 0);
@@ -1771,7 +1784,7 @@ public class ClipService extends AccessibilityService
                 next.recycle();
                 int min = Math.max(dp(48), screenBounds().height() * 12 / 100);
                 if (tried <= min) {
-                    deliverSectionImage(token, false);
+                    abandonSection(token);
                     return;
                 }
                 gestureSpan = Math.max(min, tried / 2);
@@ -1779,17 +1792,7 @@ public class ClipService extends AccessibilityService
                 return;
             }
             int endY = rangeEndY < 0 ? h - 1 : rangeEndY * h / Math.max(1, rangeScreenH);
-            StitchMath.Shift atEnd = sectionEndBmp == null ? null
-                    : SectionPages.shift(sectionEndBmp, next, buttonBand(sectionEndBmp)[0], buttonBand(sectionEndBmp)[1]);
-            boolean ended = atEnd != null && (atEnd.unchanged || (atEnd.confident && Math.abs(atEnd.dy) < 8));
-            if (ended) {
-                int[] cut = SectionSpan.endRows(h, shift.dy, endY);
-                if (cut[2] > 0) trimLastStrip(cut[2]);
-                if (cut[1] > cut[0]) sectionStrips.add(SectionPages.crop(next, cut[0], cut[1]));
-                next.recycle();
-                deliverSectionImage(token, false);
-                return;
-            }
+            if (reachedEnd(h, shift.dy, endY, next, tried, token)) return;
             int[] rows = SectionSpan.appendedRows(h, shift.dy);
             sectionStrips.add(SectionPages.crop(next, rows[0], rows[1]));
             holdPrev(next);
@@ -1797,6 +1800,50 @@ public class ClipService extends AccessibilityService
             sectionSteps++;
             stepForward(token);
         });
+    }
+
+    /**
+     * 終了画面そのものか、終了画面を過ぎたか。ぴったり 8px で止まらなくてもそこで終える。
+     * 過ぎた先は足さない。
+     */
+    private boolean reachedEnd(int frameH, int stepDy, int endY, Bitmap next, int tried, int token) {
+        if (sectionEndBmp == null) return false;
+        sectionEndBmp = fitBitmap(sectionEndBmp, next.getWidth(), next.getHeight());
+        StitchMath.Shift versus = SectionPages.shift(sectionEndBmp, next, 0, 0);
+        boolean onEnd = versus != null && versus.unchanged;
+        boolean past = versus != null && versus.confident && versus.dy > 8;
+        if (!onEnd && !past) return false;
+        next.recycle();
+        int dy = stepDy;
+        if (past) {
+            StitchMath.Shift toEnd = SectionPages.shift(sectionPrev, sectionEndBmp, 0, 0);
+            if (!SectionPages.usableDown(toEnd, frameH)) {
+                int min = Math.max(dp(48), screenBounds().height() * 12 / 100);
+                if (tried <= min) {
+                    abandonSection(token);
+                    return true;
+                }
+                gestureSpan = Math.max(min, tried / 2);
+                scrollBy(false, tried, () -> stepForward(token));
+                return true;
+            }
+            dy = toEnd.dy;
+        }
+        if (SectionSpan.appendedRows(frameH, dy) == null) {
+            abandonSection(token);
+            return true;
+        }
+        int[] cut = SectionSpan.endRows(frameH, dy, endY);
+        if (cut[2] > 0) trimLastStrip(cut[2]);
+        if (cut[1] > cut[0]) sectionStrips.add(SectionPages.crop(sectionEndBmp, cut[0], cut[1]));
+        deliverSectionImage(token, false);
+        return true;
+    }
+
+    private void abandonSection(int token) {
+        if (token != sectionToken) return;
+        clearSectionBitmaps();
+        rangeRestart(getString(R.string.toast_range_incomplete));
     }
 
     private Bitmap fitBitmap(Bitmap src, int w, int h) {
