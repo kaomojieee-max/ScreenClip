@@ -152,24 +152,39 @@ final class SectionGrid {
     }
 
     /**
-     * まだ覆っていない区間だけを返す。返した範囲は filledTo に足す。
-     * 同じ区間は二度返さない。
+     * まだ覆っていない行だけを返す。区間ごとに、足した上端と下端の両方を覚える。
+     * 下側を先に足しても、あとから上側は捨てない。重なる行は返さない。
+     * 空の区間は、coveredTop が coveredBot より大きい。
      */
-    static int[][] takeUncovered(int[] edges, int[] filledTo, int docFrom, int docTo) {
+    static int[][] takeUncovered(int[] edges, int[] coveredTop, int[] coveredBot, int docFrom, int docTo) {
         if (docTo - docFrom < 1) return new int[0][];
-        if (edges == null || edges.length < 2 || filledTo == null) {
+        if (edges == null || edges.length < 2 || coveredTop == null || coveredBot == null) {
             return new int[][]{new int[]{docFrom, docTo}};
         }
-        int slots = Math.min(edges.length - 1, filledTo.length);
-        int[][] tmp = new int[slots][];
+        int slots = Math.min(edges.length - 1, Math.min(coveredTop.length, coveredBot.length));
+        int[][] tmp = new int[slots * 2][];
         int n = 0;
         for (int i = 0; i < slots; i++) {
-            int start = Math.max(edges[i], filledTo[i]);
-            int a = Math.max(docFrom, start);
+            int a = Math.max(docFrom, edges[i]);
             int b = Math.min(docTo, edges[i + 1]);
             if (b - a < 1) continue;
-            tmp[n++] = new int[]{a, b};
-            filledTo[i] = b;
+            boolean empty = coveredTop[i] > coveredBot[i];
+            if (empty) {
+                tmp[n++] = new int[]{a, b};
+                coveredTop[i] = a;
+                coveredBot[i] = b;
+                continue;
+            }
+            if (a < coveredTop[i]) {
+                int hi = Math.min(b, coveredTop[i]);
+                if (hi - a >= 1) tmp[n++] = new int[]{a, hi};
+                coveredTop[i] = a;
+            }
+            if (b > coveredBot[i]) {
+                int lo = Math.max(a, coveredBot[i]);
+                if (b - lo >= 1) tmp[n++] = new int[]{lo, b};
+                coveredBot[i] = Math.max(coveredBot[i], b);
+            }
         }
         int[][] out = new int[n][];
         System.arraycopy(tmp, 0, out, 0, n);

@@ -58,11 +58,16 @@ public class SectionGridTest {
         expect(pieces.length == 2 && pieces[0][0] == 40 && pieces[0][1] == 100
                         && pieces[1][0] == 100 && pieces[1][1] == 220,
                 "a captured span is cut on the remembered edges");
-        int[] filled = new int[]{0, 100};
-        int[][] first = SectionGrid.takeUncovered(edges, filled, 40, 220);
-        expect(first.length == 2 && filled[0] == 100 && filled[1] == 220, "a section is filled up to its edge");
-        int[][] again = SectionGrid.takeUncovered(edges, filled, 40, 220);
-        expect(again.length == 0, "a section already in the image is not added again");
+        int[] coveredTop = new int[]{1000};
+        int[] coveredBot = new int[]{0};
+        int[][] bottomFirst = SectionGrid.takeUncovered(new int[]{0, 1000}, coveredTop, coveredBot, 600, 1000);
+        expect(bottomFirst.length == 1 && bottomFirst[0][0] == 600 && bottomFirst[0][1] == 1000,
+                "the bottom of a section can be stored first");
+        int[][] upperLater = SectionGrid.takeUncovered(new int[]{0, 1000}, coveredTop, coveredBot, 0, 600);
+        expect(upperLater.length == 1 && upperLater[0][0] == 0 && upperLater[0][1] == 600,
+                "the top of that section is kept when walking upward");
+        int[][] repeat = SectionGrid.takeUncovered(new int[]{0, 1000}, coveredTop, coveredBot, 0, 1000);
+        expect(repeat.length == 0, "a section already in the image is not added again");
 
         int rawH = 50 * h;
         int[] fitted = SectionGrid.fitCanvas(640, rawH, SectionGrid.MAX_PIXELS, SectionGrid.MAX_EDGE);
