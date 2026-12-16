@@ -45,7 +45,7 @@
     <string name="btn_desc_send">送信しています</string>
     <string name="proj_channel">画面収録</string>
     <string name="proj_text">範囲撮影の準備ができています</string>
-    <string name="toast_range_need">画面収録を許可すると、範囲撮影を始めます</string>
+    <string name="toast_range_need">画面収録を許可すると、今のページに戻って範囲を選べます</string>
     <string name="toast_range_denied">画面収録が止まったので、範囲撮影はできません</string>
     <string name="toast_app_missing">そのアプリが入っていないので、ブラウザで開きます</string>
     <string name="toast_send_fallback">自動送信できなかったので、これまでの方法に戻しました</string>

@@ -106,7 +106,9 @@ public class ProjectionService extends Service {
 
     static void requestConsent(Context context) {
         Intent i = new Intent(context, CaptureConsentActivity.class);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         context.startActivity(i);
     }
 

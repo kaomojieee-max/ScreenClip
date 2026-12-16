@@ -117,6 +117,7 @@ public class ClipService extends AccessibilityService
     private int shotTries;
     private float savedButtonAlpha = 1f;
     private boolean awaitingConsent;
+    private String pendingRangePkg;
     private boolean limitStop;
     private boolean following;
     private boolean followLifted;
@@ -134,11 +135,12 @@ public class ClipService extends AccessibilityService
     private final ProjectionService.Listener projectionListener = new ProjectionService.Listener() {
         @Override
         public void onReady() {
-            main.post(() -> {
+            // 許可画面が閉じて元のページに戻ってから、そこで範囲を選ばせる。
+            main.postDelayed(() -> {
                 if (!awaitingConsent) return;
                 awaitingConsent = false;
                 openRangeUi();
-            });
+            }, 350);
         }
 
         @Override
@@ -202,9 +204,7 @@ public class ClipService extends AccessibilityService
             CharSequence pkg = event.getPackageName();
             if (pkg == null) return;
             String p = pkg.toString();
-            if (!p.equals(getPackageName()) && !p.equals("com.android.systemui")) {
-                lastForegroundPkg = p;
-            }
+            if (!isOwnOrSystemUi(p)) lastForegroundPkg = p;
         }
     }
 
@@ -702,6 +702,14 @@ public class ClipService extends AccessibilityService
         main.postDelayed(() -> capture(prevPkg), HIDE_DELAY_MS);
     }
 
+    private boolean isOwnOrSystemUi(String pkg) {
+        return pkg.equals(getPackageName())
+                || pkg.equals("android")
+                || pkg.equals("com.android.systemui")
+                || pkg.contains("permissioncontroller")
+                || pkg.contains("packageinstaller");
+    }
+
     private String currentForegroundPackage() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root != null && root.getPackageName() != null) {
@@ -840,6 +848,7 @@ public class ClipService extends AccessibilityService
             return;
         }
         if (!ProjectionService.isReady()) {
+            pendingRangePkg = currentForegroundPackage();
             awaitingConsent = true;
             toast(getString(R.string.toast_range_need));
             ProjectionService.requestConsent(this);
@@ -850,7 +859,8 @@ public class ClipService extends AccessibilityService
 
     private void openRangeUi() {
         if (rangeMode) cancelRange(false);
-        rangePkg = currentForegroundPackage();
+        rangePkg = pendingRangePkg != null ? pendingRangePkg : currentForegroundPackage();
+        pendingRangePkg = null;
         rangeGen++;
         rangeMode = true;
         stopRequested = false;
