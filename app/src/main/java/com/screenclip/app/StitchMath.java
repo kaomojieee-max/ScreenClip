@@ -219,6 +219,311 @@ final class StitchMath {
         return new Peak(verified, best, bestMad);
     }
 
+    /** 画面の端を全面から探す。相関の低さでは、離れているとは言わない。 */
+    static final class Edge {
+        final int dy;
+        final boolean matched;
+        final boolean apart;
+
+        Edge(int dy, boolean matched, boolean apart) {
+            this.dy = dy;
+            this.matched = matched;
+            this.apart = apart;
+        }
+    }
+
+    /**
+     * next が prev より下にあるとき、そのずれ。
+     * 上端の短い帯も見るので、重なりが小さくてもずれを返す。
+     * 上端と中ほどがどちらも似た場所を持たないときだけ apart。
+     * 白い余白では apart にしない。
+     */
+    static Edge edge(int[] prev, int[] next, int w, int h) {
+        if (prev == null || next == null || w < 8 || h < 40) return new Edge(0, false, false);
+        int band = 8;
+        int x0 = w / 8;
+        int x1 = Math.max(x0 + 1, w - w / 8);
+        int step = Math.max(1, (x1 - x0) / 24);
+        Band top = searchBand(prev, next, w, h, 0, band, x0, x1, step);
+        int midTop = Math.max(band, h / 5);
+        Band mid = searchBand(prev, next, w, h, midTop, band, x0, x1, step);
+        if (top.contrast < 12 && mid.contrast < 12) return new Edge(0, false, false);
+        if (top.contrast >= 12 && top.mad <= 8
+                && (mid.contrast < 12 || mid.mad > 14 || Math.abs(top.dy - mid.dy) <= 2)) {
+            return new Edge(top.dy, true, false);
+        }
+        if (mid.contrast >= 12 && mid.mad <= 8 && top.mad > 14) {
+            return new Edge(mid.dy, true, false);
+        }
+        if (top.contrast >= 12 && mid.contrast >= 12 && top.mad >= 28 && mid.mad >= 28) {
+            return new Edge(0, false, true);
+        }
+        return new Edge(0, false, false);
+    }
+
+    /**
+     * lower の下側で、upper に無い行数。
+     * 行が upper のどこにも無いときは apart。白い行では apart にしない。
+     */
+    static Edge exclusiveBottom(int[] lower, int[] upper, int w, int h) {
+        if (lower == null || upper == null || w < 8 || h < 40) return new Edge(0, false, false);
+        int x0 = w / 8;
+        int x1 = Math.max(x0 + 1, w - w / 8);
+        int step = Math.max(1, (x1 - x0) / 16);
+        int probes = 0;
+        int misses = 0;
+        int agree = 0;
+        int dyVote = -1;
+        for (int i = 1; i <= 10; i++) {
+            int y = h * i / 12;
+            if (y < 0 || y >= h || rowContrast(lower, w, y, x0, x1, step) < 8) continue;
+            probes++;
+            int found = findRow(lower, y, upper, w, h, x0, x1, step);
+            if (found < 0) {
+                misses++;
+                continue;
+            }
+            int dy = found - y;
+            if (dy <= 4 || dy >= h) {
+                misses++;
+                continue;
+            }
+            if (dyVote < 0) {
+                dyVote = dy;
+                agree = 1;
+            } else if (Math.abs(dy - dyVote) <= 2) {
+                agree++;
+            }
+        }
+        if (probes >= 4 && misses == probes) return new Edge(0, false, true);
+        if (agree >= 3 && dyVote > 4 && dyVote < h) return new Edge(dyVote, true, false);
+        return new Edge(0, false, false);
+    }
+
+    /**
+     * lower の上端が upper のどこにあるか。
+     * 上端が upper に無いときだけ apart。小さい重なりでも、上端が見つかれば matched。
+     */
+    static Edge junction(int[] lower, int[] upper, int w, int h) {
+        if (lower == null || upper == null || w < 8 || h < 40) return new Edge(0, false, false);
+        int x0 = w / 8;
+        int x1 = Math.max(x0 + 1, w - w / 8);
+        int step = Math.max(1, (x1 - x0) / 16);
+        Band line = searchBand(upper, lower, w, h, 0, 1, x0, x1, step);
+        if (line.contrast < 8) line = searchBand(upper, lower, w, h, 1, 1, x0, x1, step);
+        if (line.contrast < 8) return new Edge(0, false, false);
+        // 255 は、同じような行が別の場所にもある。重なりの位置にはしない。
+        if (line.mad >= 200) return new Edge(0, false, false);
+        if (line.mad <= 8 && line.dy > 0 && line.dy < h && agrees(upper, lower, w, h, line.dy, x0, x1, step)) {
+            return new Edge(line.dy, true, false);
+        }
+        if (line.mad >= 24) return new Edge(0, false, true);
+        return new Edge(0, false, false);
+    }
+
+    /**
+     * 上の画像の下端と、下の画像の上端が何行同じか。
+     * 重なりが k 行なら、下の i 行目は上の (高さ - k + i) 行目と比べる。
+     * 白い余白のように同じ行が続いても、その分は重なりを延ばさない。
+     * 模様のある行が一つの k に揃うときだけ、その k を返す。
+     */
+    static int sharedRows(int[] upper, int upperH, int[] lower, int lowerH, int w) {
+        if (upper == null || lower == null || w < 8 || upperH < 1 || lowerH < 1) return 0;
+        int max = Math.min(upperH, lowerH);
+        int step = Math.max(1, w / 24);
+        int[] tally = new int[max + 1];
+        voteOverlap(upper, upperH, lower, w, max, step, tally, 0, Math.min(max, 32), 1);
+        if (max > 32) {
+            int stride = Math.max(1, (max - 32) / 48);
+            voteOverlap(upper, upperH, lower, w, max, step, tally, 32, max, stride);
+        }
+        int chosen = 0;
+        int chosenV = 0;
+        boolean tie = false;
+        for (int k = 1; k <= max; k++) {
+            if (tally[k] < 1 || tally[k] < chosenV) continue;
+            if (!overlapRowsMatch(upper, upperH, lower, w, k, step)) continue;
+            if (tally[k] == chosenV) {
+                tie = true;
+                continue;
+            }
+            chosen = k;
+            chosenV = tally[k];
+            tie = false;
+        }
+        if (tie || chosenV < 1) return 0;
+        return chosen;
+    }
+
+    /** 模様のある行だけが、自分に対応する k へ票を入れる。余白の行は入れない。 */
+    private static void voteOverlap(int[] upper, int upperH, int[] lower, int w, int max, int step,
+                                   int[] tally, int from, int to, int stride) {
+        int rowStride = Math.max(1, stride);
+        for (int i = from; i < to; i += rowStride) {
+            if (rowContrast(lower, w, i, 0, w, step) < 12) continue;
+            int bestY = -1;
+            double best = 1e9;
+            double second = 1e9;
+            int y0 = Math.max(0, upperH - max);
+            for (int y = y0; y < upperH; y++) {
+                double mad = rowMadAt(lower, i, upper, y, w, 0, w, step);
+                if (mad < best) {
+                    second = best;
+                    best = mad;
+                    bestY = y;
+                } else if (mad < second) {
+                    second = mad;
+                }
+            }
+            if (bestY < 0 || best > 8 || second <= best + 4) continue;
+            int k = upperH - bestY + i;
+            if (k >= 1 && k <= max) tally[k]++;
+        }
+    }
+
+    /** この k に対応する行が、端から端まで合うか。他の k の結果では止めない。 */
+    private static boolean overlapRowsMatch(int[] upper, int upperH, int[] lower, int w,
+                                           int overlap, int step) {
+        int samples = Math.min(overlap, 16);
+        for (int s = 0; s < samples; s++) {
+            int i = samples == 1 ? 0 : s * (overlap - 1) / (samples - 1);
+            int upperY = upperH - overlap + i;
+            if (upperY < 0 || upperY >= upperH || i >= lower.length / Math.max(1, w)) return false;
+            if (rowMadAt(upper, upperY, lower, i, w, 0, w, step) > 8) return false;
+        }
+        return true;
+    }
+
+    /** 先頭行のずれで、少し下の行も同じだけずれているか。繰り返す行の別位置を捨てる。 */
+    private static boolean agrees(int[] upper, int[] lower, int w, int h, int dy, int x0, int x1, int step) {
+        int overlap = h - dy;
+        if (overlap <= 1) return false;
+        int y = Math.min(overlap - 1, 8);
+        if (y < 1 || y + dy >= h) return false;
+        double mad = bandMad(lower, w, y, upper, w, y + dy, 1, x0, x1, step);
+        return mad <= 10;
+    }
+
+    private static int rowContrast(int[] img, int w, int y, int x0, int x1, int step) {
+        int min = 255;
+        int max = 0;
+        int row = y * w;
+        for (int x = x0; x < x1; x += step) {
+            int v = lum(img[row + x]);
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+        return max - min;
+    }
+
+    private static int findRow(int[] needle, int ny, int[] hay, int w, int h, int x0, int x1, int step) {
+        double best = 1e9;
+        int bestY = -1;
+        int coarse = Math.max(2, h / 160);
+        for (int y = 0; y < h; y += coarse) {
+            double mad = rowMadAt(needle, ny, hay, y, w, x0, x1, step);
+            if (mad < best) {
+                best = mad;
+                bestY = y;
+            }
+        }
+        if (bestY < 0 || best > 18) return -1;
+        int from = Math.max(0, bestY - coarse);
+        int to = Math.min(h - 1, bestY + coarse);
+        for (int y = from; y <= to; y++) {
+            double mad = rowMadAt(needle, ny, hay, y, w, x0, x1, step);
+            if (mad < best) {
+                best = mad;
+                bestY = y;
+            }
+        }
+        return best <= 10 ? bestY : -1;
+    }
+
+    private static double rowMadAt(int[] a, int ay, int[] b, int by, int w, int x0, int x1, int step) {
+        int ra = ay * w;
+        int rb = by * w;
+        long sum = 0;
+        int n = 0;
+        for (int x = x0; x < x1; x += step) {
+            sum += Math.abs(lum(a[ra + x]) - lum(b[rb + x]));
+            n++;
+        }
+        return n == 0 ? 255 : sum / (double) n;
+    }
+
+    private static final class Band {
+        final int dy;
+        final double mad;
+        final double contrast;
+
+        Band(int dy, double mad, double contrast) {
+            this.dy = dy;
+            this.mad = mad;
+            this.contrast = contrast;
+        }
+    }
+
+    /** next の top にある帯が、prev のどこに重なるか。 */
+    private static Band searchBand(int[] prev, int[] next, int w, int h, int top, int band,
+                                   int x0, int x1, int step) {
+        if (top < 0 || top + band >= h) return new Band(0, 255, 0);
+        double spread = contrast(next, w, top, band, x0, x1, step);
+        if (spread < 12) return new Band(0, 255, spread);
+        double best = 1e9;
+        double second = 1e9;
+        int bestDy = 0;
+        int secondDy = 0;
+        int last = h - top - band;
+        for (int dy = 1; dy <= last; dy++) {
+            double mad = bandMad(next, w, top, prev, w, top + dy, band, x0, x1, step);
+            if (mad < best) {
+                second = best;
+                secondDy = bestDy;
+                best = mad;
+                bestDy = dy;
+            } else if (mad < second) {
+                second = mad;
+                secondDy = dy;
+            }
+        }
+        if (second <= 12 && Math.abs(secondDy - bestDy) > 2) return new Band(0, 255, spread);
+        return new Band(bestDy, best, spread);
+    }
+
+    private static double contrast(int[] img, int w, int y, int band, int x0, int x1, int step) {
+        int min = 255;
+        int max = 0;
+        for (int r = 0; r < band; r++) {
+            int row = y + r;
+            if (row < 0 || row >= img.length / w) continue;
+            for (int x = x0; x < x1; x += step) {
+                int v = lum(img[row * w + x]);
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+        }
+        return max - min;
+    }
+
+    private static double bandMad(int[] a, int aw, int ay, int[] b, int bw, int by, int band,
+                                  int x0, int x1, int step) {
+        int ha = a.length / aw;
+        int hb = b.length / bw;
+        long sum = 0;
+        int n = 0;
+        for (int r = 0; r < band; r++) {
+            int ya = ay + r;
+            int yb = by + r;
+            if (ya < 0 || yb < 0 || ya >= ha || yb >= hb) return 255;
+            for (int x = x0; x < x1; x += step) {
+                sum += Math.abs(lum(a[ya * aw + x]) - lum(b[yb * bw + x]));
+                n++;
+            }
+        }
+        return n == 0 ? 255 : sum / (double) n;
+    }
+
     /** 上端または下端から、スクロールしても位置が変わらない行。 */
     private static int staticRun(int[] prev, int[] next, int w, int h, int dy, boolean top) {
         int max = h / 5;

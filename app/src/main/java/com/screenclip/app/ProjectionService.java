@@ -145,6 +145,30 @@ public class ProjectionService extends Service {
         return s.flushHeld();
     }
 
+    /** いま映っている画面の複製。収録中でなくても、最新バッファがあれば返す。 */
+    static Bitmap copyHeld() {
+        ProjectionService s = instance;
+        if (s == null) return null;
+        synchronized (LOCK) {
+            if (s.held == null) return null;
+            return s.held.copy(Bitmap.Config.ARGB_8888, false);
+        }
+    }
+
+    static int[] contentSignature(Bitmap bmp) {
+        return signature(bmp);
+    }
+
+    /** 同じ画面か。速いスクロールのつなぎには使わない。 */
+    static boolean samePage(int[] a, int[] b) {
+        if (a == null || b == null || a.length != b.length) return false;
+        int n = 0;
+        for (int i = 0; i < a.length; i++) {
+            if (Math.abs(a[i] - b[i]) > 14) n++;
+        }
+        return n < 6;
+    }
+
     /**
      * 開始タップの瞬間のページを、収録の先頭コマとして固定する。
      * このあとスクロールして足すコマは、このページの後ろにだけ並ぶ。
