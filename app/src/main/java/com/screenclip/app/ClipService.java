@@ -1365,7 +1365,14 @@ public class ClipService extends AccessibilityService
         if (frame == null || !changed) surveyStall++;
         else surveyStall = 0;
         if (frame != null && surveyFrame != null && !samePage(surveyFrame, frame)) {
-            beginProbe(gen, frame);
+            if (surveyDelta > Math.max(1, rangeScreenH) * 3 / 2) {
+                beginProbe(gen, frame);
+                return;
+            }
+            noteSection(frame, surveyPhase == 0);
+            holdSurveyFrame(frame);
+            surveyStall = 0;
+            stepVisualSurvey(gen);
             return;
         }
         if (frame != null) {
@@ -1401,11 +1408,24 @@ public class ClipService extends AccessibilityService
         boolean onFar = frame != null && surveyFar != null
                 && (samePicture(surveyFar, frame) || samePage(surveyFar, frame));
         boolean heldStill = frame == null || (surveyLast != null && samePicture(surveyLast, frame));
+        if (onFar && frame != null && surveyFar != null && samePicture(surveyFar, frame)) {
+            noteSection(frame, surveyPhase == 0);
+            holdSurveyFrame(frame);
+            if (surveyFar != null && surveyFar != surveyFrame && surveyFar != frame
+                    && surveyFar != sectionStartBmp && !surveyFar.isRecycled()) {
+                surveyFar.recycle();
+            }
+            surveyFar = null;
+            surveyProbe = 0;
+            surveyStall = 0;
+            stepVisualSurvey(gen);
+            return;
+        }
         if (onFar) {
             if (frame != null && frame != surveyFar && frame != surveyFrame && frame != sectionStartBmp) {
                 frame.recycle();
             }
-            acceptFar(gen);
+            scrollToward(gen, surveyPhase == 1);
             return;
         }
         if (frame != null && !onAnchor && !heldStill) {
@@ -1415,10 +1435,34 @@ public class ClipService extends AccessibilityService
             return;
         }
         if (heldStill && surveySpan >= Math.max(1, rangeScreenH)) {
-            if (frame != null && frame != surveyFar && frame != surveyFrame && frame != sectionStartBmp) {
+            if (frame != null && surveyFar != null && samePicture(surveyFar, frame)) {
+                noteSection(frame, surveyPhase == 0);
+                holdSurveyFrame(frame);
+                if (surveyFar != frame && surveyFar != surveyFrame && surveyFar != sectionStartBmp
+                        && !surveyFar.isRecycled()) {
+                    surveyFar.recycle();
+                }
+                surveyFar = null;
+                surveyProbe = 0;
+                surveyStall = 0;
+                stepVisualSurvey(gen);
+                return;
+            }
+            if (surveyFar != null) noteSection(surveyFar, surveyPhase == 0);
+            if (frame != null) {
+                noteSection(frame, surveyPhase == 0);
+                holdSurveyFrame(frame);
+            } else if (frame != null && frame != surveyFar && frame != surveyFrame && frame != sectionStartBmp) {
                 frame.recycle();
             }
-            acceptFar(gen);
+            if (surveyFar != null && surveyFar != surveyFrame && surveyFar != frame
+                    && surveyFar != sectionStartBmp && !surveyFar.isRecycled()) {
+                surveyFar.recycle();
+            }
+            surveyFar = null;
+            surveyProbe = 0;
+            surveyStall = 0;
+            stepVisualSurvey(gen);
             return;
         }
         surveySpan = Math.min(Math.max(1, rangeScreenH), surveySpan + Math.max(dp(24), rangeScreenH / 8));
@@ -1430,18 +1474,6 @@ public class ClipService extends AccessibilityService
         int span = Math.max(dp(36), surveySpan);
         surveySeenAt = ProjectionService.heldTime();
         scrollBy(forward, span, () -> readSurveyFrame(gen, 0, false));
-    }
-
-    private void acceptFar(int gen) {
-        if (surveyFar != null) {
-            noteSection(surveyFar, surveyPhase == 0);
-            holdSurveyFrame(surveyFar);
-            surveyFar = null;
-        }
-        surveyProbe = 0;
-        surveyProbeSteps = 0;
-        surveyStall = 0;
-        stepVisualSurvey(gen);
     }
 
     /** 文書の端まで見た。先頭から順に区間を置き、そのあと開始画面へ戻る。 */
@@ -1558,17 +1590,23 @@ public class ClipService extends AccessibilityService
                 surveyLast.recycle();
             }
             surveyLast = frame;
-            int span = Math.max(dp(4), Math.min(Math.abs(nudge), Math.max(1, rangeScreenH) / 2));
+            int span = Math.max(1, Math.min(Math.abs(nudge), Math.max(1, rangeScreenH) / 2));
             surveySeenAt = ProjectionService.heldTime();
-            scrollBy(seekForward, span, () -> lookHome(gen, 0));
+            scrollBy(seekForward, span, () -> lookHome(gen, 0), true);
             return;
         }
         boolean stuck = seekSteps > 0 && surveyLast != null && (frame == null || samePicture(surveyLast, frame));
         if (stuck) {
             int edge = seekForward ? 1 : -1;
             if (seekSeenEdge != 0 && seekSeenEdge != edge) {
-                seekForward = homeIsForward(frame);
                 seekSeenEdge = 0;
+                boolean toward = homeIsForward(frame);
+                boolean acted = ContentSections.scrollOne(getRootInActiveWindow(), toward);
+                if (!acted) acted = ContentSections.scrollOne(getRootInActiveWindow(), !toward);
+                if (frame != null && frame != surveyLast && frame != sectionStartBmp) frame.recycle();
+                surveySeenAt = ProjectionService.heldTime();
+                main.postDelayed(() -> lookHome(gen, 0), acted ? 80 : 160);
+                return;
             } else {
                 seekSeenEdge = edge;
                 seekForward = !seekForward;
@@ -1603,9 +1641,10 @@ public class ClipService extends AccessibilityService
         if (now == null || sectionStartBmp == null) return false;
         if (picturesMatch(now)) return true;
         if (samePicture(sectionStartBmp, now)) return true;
+        if (!samePage(sectionStartBmp, now)) return false;
         int[] band = buttonBand(sectionStartBmp);
         StitchMath.Shift rel = SectionPages.shift(sectionStartBmp, now, band[0], band[1]);
-        return rel != null && Math.abs(rel.dy) <= 4 && rel.ncc >= 0.9;
+        return rel != null && Math.abs(rel.dy) <= 4 && rel.ncc >= 0.75;
     }
 
     /** 開始画面が、今の画面より下（文書の後ろ）にあるなら true。 */
@@ -1698,16 +1737,9 @@ public class ClipService extends AccessibilityService
 
     /** どの区間ともはっきり重ならないとき、今の区間の隣で、いちばん重なる側。 */
     private int nearerSection(Bitmap live) {
-        int current = Math.max(0, Math.min(contentPlanPage, sectionThumbs.size() - 1));
         int best = -1;
         double bestNcc = 0.35;
-        int from = lastFingerDir < 0 ? Math.max(0, current - 1) : current;
-        int to = lastFingerDir > 0 ? Math.min(sectionThumbs.size() - 1, current + 1) : current;
-        if (lastFingerDir == 0) {
-            from = Math.max(0, current - 1);
-            to = Math.min(sectionThumbs.size() - 1, current + 1);
-        }
-        for (int i = from; i <= to; i++) {
+        for (int i = 0; i < sectionThumbs.size(); i++) {
             Bitmap thumb = sectionThumbs.get(i);
             if (thumb == null || thumb.isRecycled()) continue;
             int[] band = buttonBand(thumb);
@@ -4779,8 +4811,71 @@ public class ClipService extends AccessibilityService
                 }
             }
         }
-        if (bestOrigin == Integer.MIN_VALUE || bestRun < 8 || secondRun * 2 >= bestRun) return null;
-        return cropRest(page, bestOrigin, sh, pageIsBelow);
+        if (bestOrigin != Integer.MIN_VALUE && bestRun > secondRun && bestRun >= 3) {
+            Bitmap cut = cropRest(page, bestOrigin, sh, pageIsBelow);
+            if (cut != null) return cut;
+        }
+        if (bestOrigin != Integer.MIN_VALUE) {
+            int[] fit = fitOrigin(start, sh, tall, ph, w, bestOrigin);
+            if (fit[1] >= 4 && fit[0] <= 1800 && fit[2] * 2 >= fit[1]) {
+                Bitmap cut = cropRest(page, bestOrigin, sh, pageIsBelow);
+                if (cut != null) return cut;
+            }
+        }
+        return sideRest(page, tall, start, sh, ph, w, pageIsBelow);
+    }
+
+    /**
+     * 位置が一つに決まらないとき、範囲の側で開始画面と一致しない行だけ残す。
+     * 開始画面の行は入れない。続きが無ければ null。
+     */
+    private Bitmap sideRest(Bitmap page, int[] tall, int[] start, int sh, int ph, int w, boolean pageIsBelow) {
+        int extra = Math.max(0, ph - sh);
+        int from;
+        int to;
+        if (extra >= 8) {
+            from = pageIsBelow ? ph - extra : 0;
+            to = pageIsBelow ? ph : extra;
+        } else {
+            int changed = 0;
+            int edge = pageIsBelow ? ph - 1 : 0;
+            int step = pageIsBelow ? -1 : 1;
+            for (int y = edge; y >= 0 && y < ph; y += step) {
+                if (rowSpread(tall, w, y) < 12) {
+                    changed++;
+                    continue;
+                }
+                int bestMad = 255;
+                for (int s = 0; s < sh; s += 4) {
+                    int mad = rowPair(tall, y, start, s, w);
+                    if (mad < bestMad) bestMad = mad;
+                }
+                if (bestMad <= 14) break;
+                changed++;
+            }
+            if (changed < 8) return null;
+            from = pageIsBelow ? ph - changed : 0;
+            to = pageIsBelow ? ph : changed;
+        }
+        int matched = 0;
+        int seen = 0;
+        int blank = 0;
+        for (int y = from; y < to; y += 2) {
+            if (rowSpread(tall, w, y) < 12) {
+                blank++;
+                continue;
+            }
+            seen++;
+            int bestMad = 255;
+            for (int s = 0; s < sh; s += 4) {
+                int mad = rowPair(tall, y, start, s, w);
+                if (mad < bestMad) bestMad = mad;
+            }
+            if (bestMad <= 14) matched++;
+        }
+        if (seen >= 4 && matched * 2 >= seen) return null;
+        if (seen < 4 && blank < 4) return null;
+        return SectionPages.crop(page, from, to);
     }
 
     /** 同じずれで、コントラストのある行が何行続いたか。別の行への似せは数えない。 */
@@ -5067,17 +5162,26 @@ public class ClipService extends AccessibilityService
     }
 
     private void scrollBy(boolean down, int span, Runnable after) {
+        scrollBy(down, span, after, false);
+    }
+
+    /** exact のときは、細かいずれを寄せるために dp(36) まで引き上げない。 */
+    private void scrollBy(boolean down, int span, Runnable after, boolean exact) {
         android.graphics.Rect b = screenBounds();
-        int travel = Math.max(dp(36), Math.min(span, b.height() * 70 / 100));
+        int travel = exact
+                ? Math.max(1, Math.min(span, b.height() * 70 / 100))
+                : Math.max(dp(36), Math.min(span, b.height() * 70 / 100));
         int x = Math.max(1, b.width() / 2);
         int y0 = down ? b.height() * 3 / 4 : b.height() / 4;
         int y1 = down ? y0 - travel : y0 + travel;
-        y1 = Math.max(dp(40), Math.min(b.height() - dp(40), y1));
+        if (!exact) y1 = Math.max(dp(40), Math.min(b.height() - dp(40), y1));
+        else y1 = Math.max(1, Math.min(b.height() - 1, y1));
         Path path = new Path();
         path.moveTo(x, y0);
         path.lineTo(x, y1);
+        int duration = exact ? Math.max(90, Math.min(280, travel * 10)) : 460;
         GestureDescription gesture = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 460))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, duration))
                 .build();
         boolean started = dispatchGesture(gesture, new GestureResultCallback() {
             @Override
